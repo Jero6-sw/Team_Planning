@@ -1,7 +1,7 @@
 // ============================================================================
 //  TESTBENCH - PLANNING ÉQUIPE
-//  Miroir TypeScript du moteur de calcul du module VBA M_PlanningEquipe
-//  (Sources/PlanningEquie.bas). Voir Testbench/README.md pour le lancement.
+//  Miroir TypeScript du module VBA M_PlanningEquipe
+//  (Sources/PlanningEquipe.bas). Voir Testbench/README.md pour le lancement.
 // ----------------------------------------------------------------------------
 //  Le banc de test valide hors Excel les règles de calcul du planning :
 //    - CHAÎNAGE : une tâche sans date de début (Début vide dans Saisie)
@@ -16,6 +16,13 @@
 //      au jour entier supérieur, démarré au plus tôt aujourd'hui.
 //    - RETARD : jours ouvrés (hors week-ends et fériés) entre la fin
 //      théorique (début + durée à 100 %) et la fin calculée.
+//    - CHARGE (S8) : un jour disponible couvert par au moins une tâche
+//      compte UNE fois (100 % max par personne). Le Résumé PAR PERSONNE
+//      additionne les charges des semaines de l'horizon : elles doivent
+//      être non nulles dès qu'une tâche couvre des jours disponibles.
+//    - ABSENCES (S9) : le type d'absence ("Congé", "Formation") est
+//      reconnu sans tenir compte de la casse ni des accents ("Congés",
+//      "congé payé"...) - miroir de NormaliserType / EstTypeAbsence.
 //  Code de sortie : 0 = tous les scénarios passent, 1 = au moins un écart.
 // ============================================================================
 
@@ -26,10 +33,12 @@
 //    module). Formes des objets :
 //      TacheStim : { prenom, etat ("T"/"EC"/"NC"), avancement (0-100),
 //                    duree (jours ouvrés), debut (date ISO ou null =
-//                    chaînage automatique) }
+//                    chaînage automatique), projet (nom, optionnel) }
 //      Scenario   : { nom, description, aujourdhui (ISO), feries (ISO[]),
-//                    absences ({prenom, de, a}[]), taches (TacheStim[]) }
-//      Resultat   : { prenom, debut, fin, finTh, retard }
+//                    absences ({prenom, de, a, type}[]), taches (TacheStim[]),
+//                    membres ({prenom, capacite}[], optionnel : S8),
+//                    nbSemaines (optionnel, défaut 26 : M3) }
+//      Resultat   : { prenom, projet, debut, fin, finTh, retard }
 // ---------------------------------------------------------------------------
 var EPS_TRAVAIL = 0.000001;   // miroir de la constante VBA
 var MS_JOUR = 86400000;
@@ -50,17 +59,19 @@ function jourSemaine(n) {
 }
 
 // ---------------------------------------------------------------------------
-// 2. MOTEUR : miroir de RecalculerSaisie (les 3 passes du module VBA).
-//    Chaque bloc indique la fonction VBA qu'il reflète.
+// 2. CALENDRIER : jours disponibles, fériés, absences.
+//    Fabrique les fonctions de calendrier d'un scénario (miroir des
+//    fonctions EstFerie / EstAbsent / JourDispo / ProchainJourDispo /
+//    FinTache / JoursOuvresEntre). Le type d'une absence est porté par
+//    l'entrée "type" mais ignoré par estAbsent, comme en VBA (EstAbsent
+//    ne regarde pas le type : tout type d'absence rend le jour indisponible).
 // ---------------------------------------------------------------------------
-function recalculer(sc) {
-  var auj = numeroJour(sc.aujourdhui);         // joue le rôle de Date en VBA
+function calendrier(sc) {
   var feries = sc.feries.map(numeroJour);       // joue le rôle de EstFerie
   var absences = sc.absences.map(function (a) { // joue le rôle de EstAbsent
-    return { prenom: a.prenom, de: numeroJour(a.de), a: numeroJour(a.a) };
+    return { prenom: a.prenom, de: numeroJour(a.de), a: numeroJour(a.a), type: a.type || "" };
   });
 
-  // JourDispo : lundi-vendredi, hors fériés, hors absences de la personne.
   function estWeekend(d) {
     var j = jourSemaine(d);
     return j === 0 || j === 6;
@@ -106,6 +117,121 @@ function recalculer(sc) {
     return n;
   }
 
+  return {
+    feries: feries, absences: absences,
+    estWeekend: estWeekend, estFerie: estFerie, estAbsent: estAbsent,
+    jourDispo: jourDispo, prochainJourDispo: prochainJourDispo,
+    finTache: finTache, joursOuvresEntre: joursOuvresEntre
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2bis. COUCHE CHARGE : miroir de ChargeSemaine / JoursAbsence /
+//    NormaliserType / EstTypeAbsence, et du Résumé PAR PERSONNE
+//    (Horizon + AutoDebutGrille : début = plus ancien entre aujourd'hui
+//    et les débuts des tâches, ramené au lundi ; 26 semaines par défaut).
+// ---------------------------------------------------------------------------
+function normaliserType(t) {
+  // Miroir de NormaliserType : minuscules, sans accents.
+  var accents = { "é": "e", "è": "e", "ê": "e", "ë": "e",
+                  "à": "a", "â": "a", "î": "i", "ï": "i", "ô": "o",
+                  "ù": "u", "û": "u", "ü": "u", "ç": "c" };
+  return String(t).trim().toLowerCase().split("").map(function (c) {
+    return accents[c] || c;
+  }).join("");
+}
+
+function estTypeAbsence(txt, typ) {
+  // Miroir de EstTypeAbsence : "Congés", "congé payé" ou "CONGÉ"
+  // correspondent tous à "Congé" (préfixe, sans casse ni accents).
+  var s1 = normaliserType(txt);
+  var s2 = normaliserType(typ);
+  return s1.length > 0 && s2.length > 0 && s1.slice(0, s2.length) === s2;
+}
+
+function joursAbsence(cal, prenom, d1, d2, typ) {
+  // Miroir de JoursAbsence : jours du type demandé entre d1 et d2,
+  // hors week-ends et fériés.
+  var n = 0;
+  for (var i = 0; i < cal.absences.length; i = i + 1) {
+    var a = cal.absences[i];
+    if (a.prenom === prenom && estTypeAbsence(a.type, typ) && a.de <= d2 && a.a >= d1) {
+      var de = Math.max(a.de, d1);
+      var a_ = Math.min(a.a, d2);
+      for (var d = de; d <= a_; d = d + 1) {
+        if (!cal.estWeekend(d) && !cal.estFerie(d)) { n = n + 1; }
+      }
+    }
+  }
+  return n;
+}
+
+function chargeSemaine(cal, res, prenom, d1, d2, projetFiltre) {
+  // Miroir de ChargeSemaine : chaque jour disponible de [d1;d2] couvert
+  // par AU MOINS une tâche de la personne compte une seule fois (le
+  // partage de capacité 100 % max fait qu'un jour ne peut être couvert
+  // qu'une fois). Filtre projet optionnel (comparaison sans casse).
+  var n = 0;
+  for (var d = d1; d <= d2; d = d + 1) {
+    if (cal.jourDispo(prenom, d)) {
+      for (var i = 0; i < res.length; i = i + 1) {
+        var t = res[i];
+        if (t.prenom === prenom &&
+            (projetFiltre === undefined || projetFiltre === null ||
+             (t.projet || "").trim().toLowerCase() === String(projetFiltre).trim().toLowerCase()) &&
+            numeroJour(t.debut) <= d && d <= numeroJour(t.fin)) {
+          n = n + 1;
+          break;
+        }
+      }
+    }
+  }
+  return n;
+}
+
+function resumerEquipe(sc) {
+  // Miroir du bloc PAR PERSONNE du Résumé : horizon automatique (M2
+  // vide = plus ancien entre aujourd'hui et les débuts, retour au
+  // lundi), puis charge et disponibilité cumulées sur les semaines.
+  var res = recalculer(sc);
+  var cal = calendrier(sc);
+  var auj = numeroJour(sc.aujourdhui);
+  var dt = auj;
+  for (var i = 0; i < res.length; i = i + 1) {
+    var d0 = numeroJour(res[i].debut);
+    if (d0 < dt) { dt = d0; }
+  }
+  var debLundi = dt - ((jourSemaine(dt) + 6) % 7);   // retour au lundi
+  var nbSem = sc.nbSemaines || 26;                   // M3 par défaut
+  var membres = sc.membres || [];
+  var personnes = [];
+  for (var m = 0; m < membres.length; m = m + 1) {
+    var p = membres[m].prenom;
+    var cap = membres[m].capacite || 5;
+    var ch = 0;
+    var dp = 0;
+    for (var w = 0; w < nbSem; w = w + 1) {
+      var lundi = debLundi + 7 * w;
+      ch = ch + chargeSemaine(cal, res, p, lundi, lundi + 4);
+      var dj = 0;
+      for (var d = lundi; d <= lundi + 4; d = d + 1) {
+        if (cal.jourDispo(p, d)) { dj = dj + 1; }
+      }
+      dp = dp + Math.min(dj, cap);
+    }
+    personnes.push({ prenom: p, charge: ch, dispo: dp, taux: dp > 0 ? ch / dp : 0 });
+  }
+  return { debLundi: debLundi, nbSem: nbSem, personnes: personnes };
+}
+
+// ---------------------------------------------------------------------------
+// 3. MOTEUR : miroir de RecalculerSaisie (les 3 passes du module VBA).
+//    Chaque bloc indique la fonction VBA qu'il reflète.
+// ---------------------------------------------------------------------------
+function recalculer(sc) {
+  var cal = calendrier(sc);
+  var auj = numeroJour(sc.aujourdhui);         // joue le rôle de Date en VBA
+
   var n = sc.taches.length;
   var tPrenom = [], tEtat = [], tAv = [], tDuree = [], tDeb = [];
   var tChaine = [], tSimul = [], tReste = [], tDemarr = [], tFin = [], tFinTh = [];
@@ -131,7 +257,7 @@ function recalculer(sc) {
         // Tâche terminée (ou durée nulle) : chaînage sur la fin projetée
         // de la précédente (rien à simuler)
         var fp = finsPrec[prenom];
-        deb = prochainJourDispo(prenom, fp !== undefined ? fp + 1 : auj);
+        deb = cal.prochainJourDispo(prenom, fp !== undefined ? fp + 1 : auj);
       } else {
         deb = 0;                    // fixé par le PAS 2, une fois la fin
       }                             // réelle de la précédente connue
@@ -140,9 +266,9 @@ function recalculer(sc) {
 
     // Fin théorique = planning d'origine : début + durée à 100 %
     if (tChaine[r] && deb === 0) {
-      tFinTh[r] = finTache(prenom, prochainJourDispo(prenom, auj), tDuree[r]);
+      tFinTh[r] = cal.finTache(prenom, cal.prochainJourDispo(prenom, auj), tDuree[r]);
     } else {
-      tFinTh[r] = finTache(prenom, deb, tDuree[r]);
+      tFinTh[r] = cal.finTache(prenom, deb, tDuree[r]);
     }
 
     if (st.etat === "T" || tDuree[r] <= 0) {
@@ -164,7 +290,7 @@ function recalculer(sc) {
       tDemarr[r] = demarr;
       tSimul[r] = true;
       // Projection individuelle (secours si la simulation déraille)
-      tFin[r] = finTache(prenom, demarr, reste);
+      tFin[r] = cal.finTache(prenom, demarr, reste);
     }
     finsPrec[prenom] = tFin[r];
   }
@@ -199,11 +325,11 @@ function recalculer(sc) {
           demarrS[k0] = tDemarr[idx[k0]];            // début saisi
         } else if (k0 === 0) {
           // première tâche de la personne sans début : au plus tôt aujourd'hui
-          demarrS[k0] = prochainJourDispo(p, auj);
+          demarrS[k0] = cal.prochainJourDispo(p, auj);
           tDeb[idx[k0]] = demarrS[k0];
         } else if (!tSimul[idx[k0 - 1]]) {
           // la précédente est terminée, sa fin est connue : juste après
-          demarrS[k0] = prochainJourDispo(p, tFin[idx[k0 - 1]] + 1);
+          demarrS[k0] = cal.prochainJourDispo(p, tFin[idx[k0 - 1]] + 1);
           tDeb[idx[k0]] = demarrS[k0];
         }
         // sinon : début fixé le jour où la précédente se terminera
@@ -220,7 +346,7 @@ function recalculer(sc) {
       for (var j1 = 0; j1 < nbT; j1 = j1 + 1) {
         if (restes[j1] > EPS_TRAVAIL && demarrS[j1] > 0 && demarrS[j1] <= d) { k = k + 1; }
       }
-      if (k > 0 && jourDispo(p, d)) {
+      if (k > 0 && cal.jourDispo(p, d)) {
         // Chaque tâche active consomme 1/k journée
         for (var j2 = 0; j2 < nbT; j2 = j2 + 1) {
           if (restes[j2] > EPS_TRAVAIL && demarrS[j2] > 0 && demarrS[j2] <= d) {
@@ -232,7 +358,7 @@ function recalculer(sc) {
               // disponible après cette fin calculée (partage compris)
               if (j2 + 1 < nbT && tSimul[idx[j2 + 1]]
                   && tChaine[idx[j2 + 1]] && demarrS[j2 + 1] === 0) {
-                demarrS[j2 + 1] = prochainJourDispo(p, d + 1);
+                demarrS[j2 + 1] = cal.prochainJourDispo(p, d + 1);
                 tDeb[idx[j2 + 1]] = demarrS[j2 + 1];
               }
             }
@@ -249,7 +375,7 @@ function recalculer(sc) {
     // Sécurité : chaînée jamais démarrée (garde-fou) = repart d'aujourd'hui
     for (var j4 = 0; j4 < nbT; j4 = j4 + 1) {
       if (tSimul[idx[j4]] && tChaine[idx[j4]] && tDeb[idx[j4]] === 0) {
-        tDeb[idx[j4]] = prochainJourDispo(p, auj);
+        tDeb[idx[j4]] = cal.prochainJourDispo(p, auj);
       }
     }
   }
@@ -258,12 +384,13 @@ function recalculer(sc) {
   var res = [];
   for (var r2 = 0; r2 < n; r2 = r2 + 1) {
     if (tChaine[r2] && tDeb[r2] > 0) {
-      tFinTh[r2] = finTache(tPrenom[r2], tDeb[r2], tDuree[r2]);
+      tFinTh[r2] = cal.finTache(tPrenom[r2], tDeb[r2], tDuree[r2]);
     }
-    var retard = tFin[r2] > tFinTh[r2] ? joursOuvresEntre(tFinTh[r2] + 1, tFin[r2]) : 0;
+    var retard = tFin[r2] > tFinTh[r2] ? cal.joursOuvresEntre(tFinTh[r2] + 1, tFin[r2]) : 0;
     res.push({
       prenom: tPrenom[r2],
-      debut: isoJour(tDeb[r2]),     // colonne Début calculé
+      projet: (sc.taches[r2].projet || "").trim(),  // filtre de ChargeSemaine
+      debut: isoJour(tDeb[r2]),     // colonne Début effectif
       fin: isoJour(tFin[r2]),       // colonne Fin calculée
       finTh: isoJour(tFinTh[r2]),   // fin théorique (indicative)
       retard: retard                // colonne Retard
@@ -273,7 +400,7 @@ function recalculer(sc) {
 }
 
 // ---------------------------------------------------------------------------
-// 3. STIMULI : les scénarios de test.
+// 4. STIMULI : les scénarios de test.
 //    "aujourdhui" est figé au jeudi 3 décembre 2026 pour que les résultats
 //    attendus soient reproductibles quel que soit le jour de lancement.
 //    Une tâche = une ligne du tableau Saisie ; debut null = chaînage.
@@ -361,8 +488,79 @@ var SCENARIOS = [
   }
 ];
 
+// S8 : les 6 tâches d'exemple de ConstruireClasseur, avec l'équipe et les
+// absences d'exemple. Valide la couche charge du Résumé PAR PERSONNE :
+// chaque membre ayant des tâches doit montrer une charge non nulle (bug
+// rapporté : "charges planifiées et taux de charge à 0").
+var SCENARIO_RESUME = {
+  nom: "S8",
+  description: "Resume PAR PERSONNE sur les donnees d'exemple : charges non nulles, taux entre 0 et 1, charge jamais superieure a la disponibilite",
+  aujourdhui: "2026-12-03",
+  feries: ["2026-11-11", "2026-12-25", "2027-01-01"],
+  absences: [
+    { prenom: "Alice", de: "2026-12-21", a: "2027-01-01", type: "Congé" },
+    { prenom: "Bruno", de: "2026-11-16", a: "2026-11-17", type: "Formation" }
+  ],
+  membres: [
+    { prenom: "Alice", capacite: 5 },
+    { prenom: "Bruno", capacite: 5 },
+    { prenom: "Chloé", capacite: 4 },
+    { prenom: "David", capacite: 5 }
+  ],
+  nbSemaines: 26,
+  taches: [
+    { prenom: "Alice", projet: "Projet Alpha", etat: "EC", avancement: 40, duree: 5, debut: "2026-11-09" },
+    { prenom: "Alice", projet: "Projet Alpha", etat: "NC", avancement: 0, duree: 8, debut: null },
+    { prenom: "Bruno", projet: "Projet Bêta", etat: "EC", avancement: 60, duree: 3, debut: "2026-11-11" },
+    { prenom: "Chloé", projet: "Projet Alpha", etat: "NC", avancement: 0, duree: 6, debut: null },
+    { prenom: "David", projet: "Projet Gamma", etat: "T", avancement: 100, duree: 2, debut: "2026-10-26" },
+    { prenom: "Chloé", projet: "Projet Bêta", etat: "EC", avancement: 10, duree: 4, debut: null }
+  ]
+};
+
+// Charges attendues, vérifiées à la main (aujourd'hui = jeudi 3 déc 2026,
+// horizon auto = lundi 26 octobre 2026, 26 semaines) :
+//   Alice : T1 = 9 nov -> 7 déc (reste 3 j depuis aujourd'hui, seule le
+//           3-4-7 déc, T2 chaînée démarre le 8), T2 = 8 -> 17 déc. Tous les
+//           jours disponibles du 9 nov au 17 déc sont couverts :
+//           nov 9,10,12,13 + 16-20 + 23-27 (25 nov OUVRÉ, férié = 11 nov)
+//           + 30 + déc 1-4 + 7-11 + 14-17 = 28 jours.
+//   Bruno : T3 = 11 nov -> 4 déc (reste 2 j : 3-4 déc). Couverture du
+//           12 nov au 4 déc, hors formation des 16-17 nov :
+//           12,13 + 18,19,20 + 23-27 + 30 + 1-4 = 15 jours.
+//   Chloé : T4 = 3 -> 10 déc (6 j), T6 chaînée = 11 -> 16 déc (reste 4 j).
+//           Couverture du 3 au 16 déc : 3,4,7,8,9,10,11,14,15,16 = 10 jours.
+//   David : T5 terminée = 26 -> 27 oct : 2 jours.
+var CHARGES_ATTENDUES = {
+  Alice: 28,
+  Bruno: 15,
+  "Chloé": 10,
+  David: 2
+};
+
+// S9 : types d'absence écrits librement ("Congés", "congé payé") : la
+// grille des absences doit quand même les compter (miroir de
+// EstTypeAbsence). Semaine du lundi 7 déc : C=3 (7, 8, 10 déc),
+// F=0 ; semaine du lundi 14 déc : C=0, F=1 (15 déc).
+var SCENARIO_ABSENCES = {
+  nom: "S9",
+  description: "Types d'absence tolerants : Conges, conge paye et Formation reconnus quelle que soit la casse ou les accents",
+  aujourdhui: "2026-12-03",
+  feries: [],
+  absences: [
+    { prenom: "Zoé", de: "2026-12-07", a: "2026-12-08", type: "Congés" },
+    { prenom: "Zoé", de: "2026-12-10", a: "2026-12-10", type: "congé payé" },
+    { prenom: "Zoé", de: "2026-12-15", a: "2026-12-15", type: "Formation" }
+  ],
+  membres: [{ prenom: "Zoé", capacite: 5 }],
+  nbSemaines: 26,
+  taches: [
+    { prenom: "Zoé", etat: "NC", avancement: 0, duree: 2, debut: "2026-12-03" }
+  ]
+};
+
 // ---------------------------------------------------------------------------
-// 4. RÉSULTATS ATTENDUS
+// 4bis. RÉSULTATS ATTENDUS du moteur (S1 à S7).
 //    Debut calcule, fin calculee et retard attendus pour chaque tâche,
 //    dans l'ordre du tableau. Valeurs vérifiées à la main (voir README).
 // ---------------------------------------------------------------------------
@@ -432,10 +630,63 @@ function principal() {
     console.log("  => " + (scenarioOk ? "conforme" : "EN ECART"));
     console.log("");
   }
+
+  // ---- S8 : Résumé PAR PERSONNE (couche charge) ----
+  console.log(SCENARIO_RESUME.nom + " : " + SCENARIO_RESUME.description);
+  var som = resumerEquipe(SCENARIO_RESUME);
+  var s8ok = true;
+  console.log("  horizon : lundi " + isoJour(som.debLundi) + ", " + som.nbSem + " semaines");
+  for (var m = 0; m < som.personnes.length; m = m + 1) {
+    var pers = som.personnes[m];
+    var attendu = CHARGES_ATTENDUES[pers.prenom];
+    var ok8 = pers.charge > 0 && pers.dispo > 0 && pers.taux > 0 && pers.taux <= 1
+              && pers.charge <= pers.dispo && pers.charge === attendu;
+    if (!ok8) { s8ok = false; echecs = echecs + 1; }
+    console.log("  " + (ok8 ? "OK   " : "ECHEC") + " " + pers.prenom
+      + " : charge " + pers.charge + " j (attendu " + attendu + ")"
+      + ", dispo " + pers.dispo + " j"
+      + ", taux " + (Math.round(pers.taux * 1000) / 10) + " %");
+  }
+  console.log("  => " + (s8ok ? "conforme" : "EN ECART"));
+  console.log("");
+
+  // ---- S9 : types d'absence tolérants ----
+  console.log(SCENARIO_ABSENCES.nom + " : " + SCENARIO_ABSENCES.description);
+  var cal9 = calendrier(SCENARIO_ABSENCES);
+  var s9ok = true;
+  var attentes9 = [
+    { semaine: "2026-12-07", type: "Congé", attendu: 3 },
+    { semaine: "2026-12-07", type: "Formation", attendu: 0 },
+    { semaine: "2026-12-14", type: "Congé", attendu: 0 },
+    { semaine: "2026-12-14", type: "Formation", attendu: 1 }
+  ];
+  for (var e = 0; e < attentes9.length; e = e + 1) {
+    var ex = attentes9[e];
+    var lundi9 = numeroJour(ex.semaine);
+    var n9 = joursAbsence(cal9, "Zoé", lundi9, lundi9 + 4, ex.type);
+    var ok9 = n9 === ex.attendu;
+    if (!ok9) { s9ok = false; echecs = echecs + 1; }
+    console.log("  " + (ok9 ? "OK   " : "ECHEC") + " semaine du " + ex.semaine
+      + " : " + ex.type + " = " + n9 + " j (attendu " + ex.attendu + ")");
+  }
+  // EstAbsent ignore le type : les 4 jours d'absence (7, 8, 10 et 15 déc)
+  // rendent Zoé indisponible
+  var indispo9 = 0;
+  for (var d9 = numeroJour("2026-12-07"); d9 <= numeroJour("2026-12-18"); d9 = d9 + 1) {
+    if (cal9.estAbsent("Zoé", d9)) { indispo9 = indispo9 + 1; }
+  }
+  var okIndispo = indispo9 === 4;
+  if (!okIndispo) { s9ok = false; echecs = echecs + 1; }
+  console.log("  " + (okIndispo ? "OK   " : "ECHEC")
+    + " EstAbsent ignore le type : " + indispo9 + " jours d'absence sur les 2 semaines (attendu 4)");
+  console.log("  => " + (s9ok ? "conforme" : "EN ECART"));
+  console.log("");
+
+  var total = SCENARIOS.length + 2;
   if (echecs === 0) {
-    console.log(SCENARIOS.length + "/" + SCENARIOS.length + " scenarios conformes : BANC DE TEST REUSSI");
+    console.log(total + "/" + total + " scenarios conformes : BANC DE TEST REUSSI");
   } else {
-    console.log((SCENARIOS.length - echecs) + "/" + SCENARIOS.length + " scenarios conformes : " + echecs + " EN ECHEC");
+    console.log((total - echecs) + "/" + total + " scenarios conformes : " + echecs + " EN ECHEC");
   }
   return echecs === 0;
 }
