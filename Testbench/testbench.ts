@@ -26,6 +26,11 @@
 //    - DIAGNOSTIC (S10) : des tâches planifiées dans l'horizon pour des
 //      prénoms absents de la feuille Équipe donnent des charges PAR
 //      PERSONNE nulles ; le diagnostic du Résumé doit les nommer.
+//    - ÉQUIVALENCE (S11) : la charge pleine plage de l'horizon est
+//      égale à la somme des charges par semaine (propriété utilisée
+//      par PAR PERSONNE, PAR SEMAINE et la grille Charge depuis le
+//      correctif « charges nulles »), et aucune tâche n'a une fin
+//      calculée antérieure à son début effectif.
 //  Code de sortie : 0 = tous les scénarios passent, 1 = au moins un écart.
 // ============================================================================
 
@@ -192,6 +197,31 @@ function chargeSemaine(cal, res, prenom, d1, d2, projetFiltre) {
   return n;
 }
 
+function chargesParSemaine(cal, res, prenom, debLundi, nbSem) {
+  // Miroir de ChargesParSemaine : charge de la personne pour chaque
+  // semaine de l'horizon (indices 0 a nbSem-1), en une seule passe
+  // jour par jour sur la plage complete. Chaque jour disponible
+  // couvert par au moins une tache credite sa semaine. Equivalent a
+  // nbSem appels a chargeSemaine (un par semaine) : la propriete est
+  // validee par S11.
+  var charges = [];
+  for (var w = 0; w < nbSem; w = w + 1) { charges.push(0); }
+  for (var d = debLundi; d <= debLundi + 7 * nbSem - 1; d = d + 1) {
+    if (cal.jourDispo(prenom, d)) {
+      for (var i = 0; i < res.length; i = i + 1) {
+        var t = res[i];
+        if (t.prenom === prenom &&
+            numeroJour(t.debut) <= d && d <= numeroJour(t.fin)) {
+          var sem = Math.floor((d - debLundi) / 7);
+          charges[sem] = charges[sem] + 1;
+          break;
+        }
+      }
+    }
+  }
+  return charges;
+}
+
 function resumerEquipe(sc) {
   // Miroir du bloc PAR PERSONNE du Résumé : horizon automatique (M2
   // vide = plus ancien entre aujourd'hui et les débuts, retour au
@@ -213,9 +243,13 @@ function resumerEquipe(sc) {
     var cap = membres[m].capacite || 5;
     var ch = 0;
     var dp = 0;
+    // Charge sur la pleine plage de l'horizon : les fenetres
+    // hebdomadaires couvrent tous les jours disponibles, le resultat
+    // est identique a la somme des appels par semaine (valide par
+    // S11). C'est aussi l'appel qui alimente PAR PROJET.
+    ch = chargeSemaine(cal, res, p, debLundi, debLundi + 7 * nbSem - 1);
     for (var w = 0; w < nbSem; w = w + 1) {
       var lundi = debLundi + 7 * w;
-      ch = ch + chargeSemaine(cal, res, p, lundi, lundi + 4);
       var dj = 0;
       for (var d = lundi; d <= lundi + 4; d = d + 1) {
         if (cal.jourDispo(p, d)) { dj = dj + 1; }
@@ -774,7 +808,47 @@ function principal() {
   console.log("  => " + (s10ok ? "conforme" : "EN ECART"));
   console.log("");
 
-  var total = SCENARIOS.length + 3;
+  // ---- S11 : équivalence pleine plage / somme par semaine ----
+  console.log("S11 : Equivalence charge pleine plage, somme par semaines et passe unique ChargesParSemaine ; invariant debut <= fin");
+  var som11 = resumerEquipe(SCENARIO_RESUME);
+  var res11 = recalculer(SCENARIO_RESUME);
+  var cal11 = calendrier(SCENARIO_RESUME);
+  var s11ok = true;
+  for (var m11 = 0; m11 < som11.personnes.length; m11 = m11 + 1) {
+    var p11 = som11.personnes[m11].prenom;
+    var finG11 = som11.debLundi + 7 * som11.nbSem - 1;
+    var pleine11 = chargeSemaine(cal11, res11, p11, som11.debLundi, finG11);
+    var sommeSem11 = 0;
+    for (var w11 = 0; w11 < som11.nbSem; w11 = w11 + 1) {
+      sommeSem11 = sommeSem11 + chargeSemaine(cal11, res11, p11, som11.debLundi + 7 * w11, som11.debLundi + 7 * w11 + 4);
+    }
+    var tabSem11 = chargesParSemaine(cal11, res11, p11, som11.debLundi, som11.nbSem);
+    var sommeTab11 = 0;
+    for (var w11b = 0; w11b < som11.nbSem; w11b = w11b + 1) {
+      sommeTab11 = sommeTab11 + tabSem11[w11b];
+    }
+    var okP11 = pleine11 === sommeSem11 && pleine11 === sommeTab11
+      && pleine11 === som11.personnes[m11].charge;
+    if (!okP11) { s11ok = false; echecs = echecs + 1; }
+    console.log("  " + (okP11 ? "OK   " : "ECHEC") + " " + p11
+      + " : pleine plage " + pleine11 + " j = somme par semaines " + sommeSem11
+      + " j = passe unique " + sommeTab11 + " j");
+  }
+  var incoherents11 = 0;
+  for (var i11 = 0; i11 < res11.length; i11 = i11 + 1) {
+    if (numeroJour(res11[i11].debut) > numeroJour(res11[i11].fin)) {
+      incoherents11 = incoherents11 + 1;
+    }
+  }
+  var okI11 = incoherents11 === 0;
+  if (!okI11) { s11ok = false; echecs = echecs + 1; }
+  console.log("  " + (okI11 ? "OK   " : "ECHEC") + " invariant : "
+    + (res11.length - incoherents11) + "/" + res11.length
+    + " taches avec debut <= fin");
+  console.log("  => " + (s11ok ? "conforme" : "EN ECART"));
+  console.log("");
+
+  var total = SCENARIOS.length + 4;
   if (echecs === 0) {
     console.log(total + "/" + total + " scenarios conformes : BANC DE TEST REUSSI");
   } else {
