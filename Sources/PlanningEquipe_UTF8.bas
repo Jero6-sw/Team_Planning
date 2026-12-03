@@ -529,6 +529,45 @@ Private Function ChargeSemaine(prenom As String, d1 As Date, d2 As Date, _
     Next d
 End Function
 
+Private Sub ChargesParSemaine(prenom As String, debLundi As Date, nbSem As Long, _
+                              ByRef charges() As Double)
+    ' Charge de la personne pour CHAQUE semaine de l'horizon (indices
+    ' 0 à nbSem-1), en une seule passe jour par jour sur la plage
+    ' complète : chaque jour disponible couvert par au moins une tâche
+    ' crédite la semaine qui le contient. Équivalent à nbSem appels à
+    ' ChargeSemaine (un par semaine), mais la couverture n'est balayée
+    ' qu'une seule fois, exactement comme l'appel pleine plage qui
+    ' alimente le tableau PAR PROJET du Résumé.
+    Dim lo As ListObject, r As Long, i As Long
+    Dim d As Date, deb As Date, fin As Date, couvert As Boolean
+    ReDim charges(0 To nbSem - 1)
+    Set lo = TableSaisie()
+    If lo Is Nothing Then Exit Sub
+    If lo.DataBodyRange Is Nothing Then Exit Sub
+    For d = debLundi To debLundi + 7 * nbSem - 1
+        If JourDispo(prenom, d) Then
+            couvert = False
+            For r = 1 To lo.DataBodyRange.Rows.Count
+                If couvert Then Exit For
+                If StrComp(Trim$(CStr(lo.DataBodyRange.Cells(r, 2).Value)), prenom, vbTextCompare) = 0 Then
+                    If IsDate(lo.DataBodyRange.Cells(r, 7).Value) And IsDate(lo.DataBodyRange.Cells(r, 8).Value) Then
+                        ' Bornes de tâche ramenées au jour entier
+                        deb = Int(CDate(lo.DataBodyRange.Cells(r, 7).Value))
+                        fin = Int(CDate(lo.DataBodyRange.Cells(r, 8).Value))
+                        If deb <= d And d <= fin Then couvert = True
+                    End If
+                End If
+            Next r
+            If couvert Then
+                ' Numéro de la semaine du jour : écart en jours depuis
+                ' le lundi de départ, divisé par 7 (division entière)
+                i = CLng(d - debLundi) \ 7
+                If i >= 0 And i <= nbSem - 1 Then charges(i) = charges(i) + 1
+            End If
+        End If
+    Next d
+End Sub
+
 Private Function TrigrammesSemaine(prenom As String, d1 As Date, d2 As Date) As String
     ' Trigrammes des projets traités par la personne entre d1 et d2 :
     ' les 3 premières lettres du nom de chaque projet ayant au moins une
@@ -1119,6 +1158,7 @@ Public Sub MajCharge()
     Dim dispo As Double, charge As Double, cap As Double
     Dim nc As Double, nf As Double
     Dim totCharge() As Double, totDispo() As Double
+    Dim chargesSem() As Double
     Dim rTot As Long, rAbs As Long, rr As Long, rLeg As Long
 
     Set sEq = FeuilleReq(SH_EQ)
@@ -1162,6 +1202,11 @@ Public Sub MajCharge()
         s.Cells(r, 1).Value = p
         s.Cells(r, 1).Font.Bold = True
         cap = Capacite(p)
+        ' Charge de chaque semaine en une seule passe pleine plage
+        ' (même résultat qu'un appel ChargeSemaine par semaine, mais
+        ' le calcul est fait comme pour le tableau PAR PROJET du
+        ' Résumé, sur la plage complète de l'horizon)
+        Call ChargesParSemaine(p, debLundi, nbSem, chargesSem)
         For w = 0 To nbSem - 1
             ' + 7 * w : avance de semaines entières (+ 7 sur une Date
             ' = + 7 jours, la Date étant un Double, voir "ASTUCE VBA")
@@ -1169,7 +1214,7 @@ Public Sub MajCharge()
             vendredi = lundi + 4
             dispo = JoursDispoEntre(p, lundi, vendredi)
             If dispo > cap Then dispo = cap
-            charge = ChargeSemaine(p, lundi, vendredi)
+            charge = chargesSem(w)
             totCharge(w) = totCharge(w) + charge
             totDispo(w) = totDispo(w) + dispo
             ' Affichage : trigrammes des projets traités cette semaine
@@ -1317,6 +1362,9 @@ Public Sub MajResume()
     Dim rD As Long, rF As Long
     Dim sommeCh As Double, sommeDp As Double
     Dim nTachesSaisie As Long, nAvecDates As Long, nTachesHorizon As Long
+    Dim nIncoherents As Long
+    Dim chargesSem() As Double
+    Dim tchSem() As Double, tdpSem() As Double
     Dim minDebT As Date, maxFinT As Date
     Dim txtDiag As String, pT As String
     Dim inconnus As New Collection
@@ -1336,6 +1384,7 @@ Public Sub MajResume()
     nTachesSaisie = 0
     nAvecDates = 0
     nTachesHorizon = 0
+    nIncoherents = 0
     minDebT = 0
     maxFinT = 0
     If Not lo Is Nothing Then
@@ -1350,6 +1399,9 @@ Public Sub MajResume()
                         fin = Int(CDate(lo.DataBodyRange.Cells(i, 8).Value))
                         If minDebT = 0 Or deb < minDebT Then minDebT = deb
                         If fin > maxFinT Then maxFinT = fin
+                        ' Fin antérieure au début : dates incohérentes,
+                        ' la tâche ne peut couvrir aucune journée
+                        If deb > fin Then nIncoherents = nIncoherents + 1
                         ' La tâche chevauche-t-elle l'horizon ? (même test
                         ' que l'affichage des trigrammes de la grille)
                         If deb <= finGrille And fin >= debLundi Then
@@ -1389,11 +1441,16 @@ Public Sub MajResume()
         p = CStr(membres(i))
         ch = 0
         dp = 0
+        ' Charge sur la PLAGE COMPLÈTE de l'horizon : les fenêtres
+        ' hebdomadaires couvrent tous les jours disponibles de
+        ' l'horizon, le résultat est donc identique à la somme des
+        ' appels par semaine. C'est aussi exactement l'appel qui
+        ' alimente le tableau PAR PROJET (filtre projet en moins).
+        ch = ChargeSemaine(p, debLundi, finGrille)
         For w = 0 To nbSem - 1
             ' + 7 * w : avance de semaines entières (+ 7 sur une Date
             ' = + 7 jours, la Date étant un Double, voir "ASTUCE VBA")
             lundi = debLundi + 7 * w
-            ch = ch + ChargeSemaine(p, lundi, lundi + 4)
             ' MinD sur des nombres cette fois (et non des dates) : la
             ' disponibilité de la semaine est plafonnée à la capacité,
             ' d'où le type Double des paramètres de MinD/MaxD.
@@ -1433,6 +1490,8 @@ Public Sub MajResume()
     If nM > 0 And nTachesSaisie > 0 And sommeCh <= 0 Then
         If nAvecDates = 0 Then
             txtDiag = "Charge nulle : les colonnes « Début effectif » et « Fin calculée » de la feuille Saisie sont vides ou ne contiennent pas de dates. Lancez MajTout pour recalculer le planning."
+        ElseIf nIncoherents > 0 Then
+            txtDiag = "Charge nulle : " & nIncoherents & " tâche(s) ont une « Fin calculée » antérieure à leur « Début effectif » (dates incohérentes). Vérifiez les durées, avancements et états dans Saisie, puis relancez MajTout."
         ElseIf nTachesHorizon = 0 Then
             txtDiag = "Charge nulle : aucune tâche ne chevauche l'horizon d'affichage (du " & Format$(debLundi, "dd/mm/yyyy") & " au " & Format$(finGrille, "dd/mm/yyyy") & "), les tâches vont du " & Format$(minDebT, "dd/mm/yyyy") & " au " & Format$(maxFinT, "dd/mm/yyyy") & ". Videz la cellule M2 de la feuille Équipe (Début de la grille) ou augmentez le nombre de semaines (M3)."
         ElseIf inconnus.Count > 0 Then
@@ -1446,7 +1505,7 @@ Public Sub MajResume()
         ElseIf sommeDp <= 0 Then
             txtDiag = "Charge nulle : aucun membre n'a de jour disponible sur l'horizon. Vérifiez les absences de la feuille Équipe (des dates de congé trop larges rendent une personne indisponible)."
         Else
-            txtDiag = "Charge nulle : aucune journée disponible n'est couverte par une tâche. Vérifiez les dates des tâches (Saisie) et les absences (feuille Équipe)."
+            txtDiag = "Charge nulle : aucune journée disponible n'est couverte par une tâche. Horizon du " & Format$(debLundi, "dd/mm/yyyy") & " au " & Format$(finGrille, "dd/mm/yyyy") & " (" & nbSem & " semaines), tâches du " & Format$(minDebT, "dd/mm/yyyy") & " au " & Format$(maxFinT, "dd/mm/yyyy") & ", jours disponibles comptés : " & sommeDp & ". Vérifiez les dates des tâches (Saisie) et les absences (feuille Équipe)."
         End If
         s.Cells(r, 1).Value = txtDiag
         s.Cells(r, 1).Font.Color = RGB(192, 0, 0)
@@ -1536,19 +1595,28 @@ Public Sub MajResume()
     StyleEntete s.Range(s.Cells(r, 1), s.Cells(r, 5))
     r = r + 1
     rD = r
+    ' Charges et disponibilités par semaine précalculées : une passe
+    ' pleine plage par personne (même calcul que PAR PERSONNE et PAR
+    ' PROJET), puis accumulation dans les tableaux tchSem/tdpSem
+    ReDim tchSem(0 To nbSem - 1)
+    ReDim tdpSem(0 To nbSem - 1)
+    For i = 1 To nM
+        p = CStr(membres(i))
+        Call ChargesParSemaine(p, debLundi, nbSem, chargesSem)
+        For w = 0 To nbSem - 1
+            lundi = debLundi + 7 * w
+            tchSem(w) = tchSem(w) + chargesSem(w)
+            ' MinD sur des nombres (plafonnement à la capacité), même
+            ' astuce que dans la feuille Charge.
+            tdpSem(w) = tdpSem(w) + MinD(JoursDispoEntre(p, lundi, lundi + 4), Capacite(p))
+        Next w
+    Next i
     For w = 0 To nbSem - 1
         ' + 7 * w : avance de semaines entières (une Date est un Double,
         ' ajouter 7 revient à ajouter 7 jours, voir "ASTUCE VBA")
         lundi = debLundi + 7 * w
-        tch = 0
-        tdp = 0
-        For i = 1 To nM
-            p = CStr(membres(i))
-            tch = tch + ChargeSemaine(p, lundi, lundi + 4)
-            ' MinD sur des nombres (plafonnement à la capacité), même
-            ' astuce que dans la feuille Charge.
-            tdp = tdp + MinD(JoursDispoEntre(p, lundi, lundi + 4), Capacite(p))
-        Next i
+        tch = tchSem(w)
+        tdp = tdpSem(w)
         s.Cells(r, 1).Value = "S" & SemaineISO(lundi)
         s.Cells(r, 2).Value = lundi
         s.Cells(r, 2).NumberFormat = "dd/mm/yyyy"
