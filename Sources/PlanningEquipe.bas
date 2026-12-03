@@ -1394,3 +1394,598 @@ Public Sub MajResume()
         ElseIf Not prenomVu Then
             txtDiag = "Charge nulle : aucun prénom du tableau Saisie ne correspond à un membre de la feuille Équipe. Vérifiez l'orthographe des prénoms."
         ElseIf maxFinT < debLundi Or minDebT > finGrille Then
+            txtDiag = "Charge nulle : toutes les tâches sont en dehors de l'horizon d'affichage. Videz la cellule M2 de la feuille Équipe (Début de la grille) ou augmentez le nombre de semaines (M3)."
+        Else
+            txtDiag = "Charge nulle : aucune journée disponible n'est couverte par une tâche. Vérifiez les dates des tâches (Saisie) et les absences (feuille Équipe)."
+        End If
+        s.Cells(r, 1).Value = txtDiag
+        s.Cells(r, 1).Font.Color = RGB(192, 0, 0)
+        s.Cells(r, 1).Font.Bold = True
+        r = r + 1
+    End If
+
+    ' ------------------------------------------------ PAR PROJET
+    r = r + 1
+    s.Cells(r, 1).Value = "PAR PROJET (charge sur l'horizon, avancement pondéré par la durée)"
+    FormatTitre s.Cells(r, 1)
+    s.Cells(r, 1).Font.Size = 11
+    r = r + 1
+    EcrireLigne s, r, Array("Projet", "Charge planifiée (j)", "Avancement moyen", "Nb tâches", "Tâches en retard")
+    StyleEntete s.Range(s.Cells(r, 1), s.Cells(r, 5))
+    r = r + 1
+    rD = r
+    If Not lo Is Nothing Then
+        If Not lo.DataBodyRange Is Nothing Then
+            For Each prj In ListeProjets()
+                chP = 0
+                sumD = 0
+                sumDA = 0
+                nP = 0
+                retP = 0
+                Set dejaP = New Collection
+                For i = 1 To lo.DataBodyRange.Rows.Count
+                    If StrComp(Trim$(CStr(lo.DataBodyRange.Cells(i, 3).Value)), CStr(prj), vbTextCompare) = 0 Then
+                        nP = nP + 1
+                        p = Trim$(CStr(lo.DataBodyRange.Cells(i, 2).Value))
+                        ' Charge du binôme (personne, projet), comptée une
+                        ' seule fois par personne : chaque jour couvert ne
+                        ' compte qu'une fois même si plusieurs tâches de la
+                        ' personne se chevauchent (partage de capacité,
+                        ' 100 % maximum par personne)
+                        On Error Resume Next
+                        dejaP.Add p, p
+                        If Err.Number = 0 Then
+                            On Error GoTo 0
+                            chP = chP + ChargeSemaine(p, debLundi, finGrille, prj)
+                        Else
+                            On Error GoTo 0
+                        End If
+                        v = lo.DataBodyRange.Cells(i, 5).Value
+                        If Not IsEmpty(v) And IsNumeric(v) Then dur = CDbl(v) Else dur = 0
+                        v = lo.DataBodyRange.Cells(i, 9).Value
+                        If Not IsEmpty(v) And IsNumeric(v) Then av = CDbl(v) Else av = 0
+                        If av < 0 Then av = 0
+                        If av > 100 Then av = 100
+                        sumD = sumD + dur
+                        sumDA = sumDA + dur * av
+                        v = lo.DataBodyRange.Cells(i, 11).Value
+                        If Not IsEmpty(v) And IsNumeric(v) Then
+                            If CLng(v) > 0 Then retP = retP + 1
+                        End If
+                    End If
+                Next i
+                s.Cells(r, 1).Value = CStr(prj)
+                s.Cells(r, 2).Value = chP
+                If sumD > 0 Then
+                    s.Cells(r, 3).Value = sumDA / sumD / 100
+                Else
+                    s.Cells(r, 3).Value = 0
+                End If
+                s.Cells(r, 4).Value = nP
+                s.Cells(r, 5).Value = retP
+                r = r + 1
+            Next prj
+        End If
+    End If
+    rF = r - 1
+    If rF >= rD Then
+        s.Range(s.Cells(rD, 2), s.Cells(rF, 2)).NumberFormat = "0.0"
+        s.Range(s.Cells(rD, 3), s.Cells(rF, 3)).NumberFormat = "0%"
+        s.Range(s.Cells(rD, 4), s.Cells(rF, 5)).NumberFormat = "0"
+        s.Range(s.Cells(rD, 3), s.Cells(rF, 3)).HorizontalAlignment = xlCenter
+        Bordures s.Range(s.Cells(rD - 1, 1), s.Cells(rF, 5))
+    End If
+
+    ' ------------------------------------------------ PAR SEMAINE
+    r = r + 1
+    s.Cells(r, 1).Value = "PAR SEMAINE (équipe complète)"
+    FormatTitre s.Cells(r, 1)
+    s.Cells(r, 1).Font.Size = 11
+    r = r + 1
+    EcrireLigne s, r, Array("Semaine", "Lundi", "Charge équipe (j)", "Dispo équipe (j)", "Taux")
+    StyleEntete s.Range(s.Cells(r, 1), s.Cells(r, 5))
+    r = r + 1
+    rD = r
+    For w = 0 To nbSem - 1
+        ' + 7 * w : avance de semaines entières (une Date est un Double,
+        ' ajouter 7 revient à ajouter 7 jours, voir "ASTUCE VBA")
+        lundi = debLundi + 7 * w
+        tch = 0
+        tdp = 0
+        For i = 1 To nM
+            p = CStr(membres(i))
+            tch = tch + ChargeSemaine(p, lundi, lundi + 4)
+            ' MinD sur des nombres (plafonnement à la capacité), même
+            ' astuce que dans la feuille Charge.
+            tdp = tdp + MinD(JoursDispoEntre(p, lundi, lundi + 4), Capacite(p))
+        Next i
+        s.Cells(r, 1).Value = "S" & SemaineISO(lundi)
+        s.Cells(r, 2).Value = lundi
+        s.Cells(r, 2).NumberFormat = "dd/mm/yyyy"
+        s.Cells(r, 3).Value = tch
+        s.Cells(r, 4).Value = tdp
+        If tdp > 0 Then
+            s.Cells(r, 5).Value = tch / tdp
+            s.Cells(r, 5).Interior.Color = CoulCharge(tch, tdp, seuilBas, seuilHaut)
+        Else
+            s.Cells(r, 5).Value = 0
+            s.Cells(r, 5).Interior.Color = coulIndispo
+        End If
+        s.Cells(r, 3).NumberFormat = "0.0"
+        s.Cells(r, 4).NumberFormat = "0.0"
+        s.Cells(r, 5).NumberFormat = "0%"
+        s.Cells(r, 5).HorizontalAlignment = xlCenter
+        r = r + 1
+    Next w
+    rF = r - 1
+    If rF >= rD Then
+        Bordures s.Range(s.Cells(rD - 1, 1), s.Cells(rF, 5))
+    End If
+
+    ' ------------------------------------------------ TÂCHES
+    r = r + 1
+    s.Cells(r, 1).Value = "TÂCHES"
+    FormatTitre s.Cells(r, 1)
+    s.Cells(r, 1).Font.Size = 11
+    r = r + 1
+    EcrireLigne s, r, Array("Indicateur", "Valeur")
+    StyleEntete s.Range(s.Cells(r, 1), s.Cells(r, 2))
+    r = r + 1
+    nTot = 0
+    nNCt = 0
+    nECt = 0
+    nTt = 0
+    nRet = 0
+    If Not lo Is Nothing Then
+        If Not lo.DataBodyRange Is Nothing Then
+            For i = 1 To lo.DataBodyRange.Rows.Count
+                If Len(Trim$(CStr(lo.DataBodyRange.Cells(i, 2).Value))) > 0 Then
+                    nTot = nTot + 1
+                    p = Trim$(CStr(lo.DataBodyRange.Cells(i, 10).Value))
+                    If StrComp(p, ETAT_T, vbTextCompare) = 0 Then
+                        nTt = nTt + 1
+                    ElseIf StrComp(p, ETAT_EC, vbTextCompare) = 0 Then
+                        nECt = nECt + 1
+                    Else
+                        nNCt = nNCt + 1
+                    End If
+                    v = lo.DataBodyRange.Cells(i, 11).Value
+                    If Not IsEmpty(v) And IsNumeric(v) Then
+                        If CLng(v) > 0 Then nRet = nRet + 1
+                    End If
+                End If
+            Next i
+        End If
+    End If
+    EcrireLigne s, r, Array("Nombre total de tâches", nTot): r = r + 1
+    EcrireLigne s, r, Array("Non commencées", nNCt): r = r + 1
+    EcrireLigne s, r, Array("En cours", nECt): r = r + 1
+    EcrireLigne s, r, Array("Terminées", nTt): r = r + 1
+    EcrireLigne s, r, Array("Tâches en retard", nRet): r = r + 1
+    s.Range(s.Cells(r - 5, 2), s.Cells(r - 1, 2)).NumberFormat = "0"
+    s.Range(s.Cells(r - 6, 1), s.Cells(r - 1, 2)).Borders.LineStyle = xlContinuous
+    If nRet > 0 Then
+        s.Cells(r - 1, 1).Font.Bold = True
+        s.Cells(r - 1, 2).Font.Bold = True
+        s.Cells(r - 1, 2).Font.Color = RGB(192, 0, 0)
+    End If
+
+    ' Largeurs
+    s.Columns(1).ColumnWidth = 26
+    s.Range(s.Columns(2), s.Columns(8)).ColumnWidth = 15
+
+    Application.ScreenUpdating = True
+End Sub
+
+'--------------------------------------------------------------------------------
+' MISE À JOUR GLOBALE
+'--------------------------------------------------------------------------------
+Public Sub MajTout()
+    Dim noms As Variant, i As Long
+    noms = Array(SH_SAI, SH_CHA, SH_RES, SH_EQ, SH_FER)
+    For i = LBound(noms) To UBound(noms)
+        If Feuille(CStr(noms(i))) Is Nothing Then
+            MsgBox "La feuille '" & noms(i) & "' est absente." & vbCrLf & _
+                   "Exécutez d'abord la macro ConstruireClasseur.", vbExclamation
+            Exit Sub
+        End If
+    Next i
+
+    Application.ScreenUpdating = False
+    On Error GoTo Erreur
+    RecalculerSaisie
+    MajCharge
+    MajResume
+    Application.ScreenUpdating = True
+    Exit Sub
+Erreur:
+    Application.ScreenUpdating = True
+    MsgBox "Erreur pendant la mise à jour : " & Err.Description, vbExclamation
+End Sub
+
+'--------------------------------------------------------------------------------
+' JOURS FÉRIÉS FRANÇAIS (calcul automatique de Pâques, Ascension, Pentecôte)
+'--------------------------------------------------------------------------------
+Private Function DimanchePaques(an As Long) As Date
+    Dim a As Long, b As Long, c As Long, d As Long, e As Long
+    Dim f As Long, g As Long, h As Long, i As Long, k As Long
+    Dim l As Long, m As Long, mois As Long, jour As Long
+    a = an Mod 19
+    b = an \ 100
+    c = an Mod 100
+    d = b \ 4
+    e = b Mod 4
+    f = (b + 8) \ 25
+    g = (b - f + 1) \ 3
+    h = (19 * a + b - d - g + 15) Mod 30
+    i = c \ 4
+    k = c Mod 4
+    l = (32 + 2 * e + 2 * i - h - k) Mod 7
+    m = (a + 11 * h + 22 * l) \ 451
+    mois = (h + l - 7 * m + 114) \ 31
+    jour = ((h + l - 7 * m + 114) Mod 31) + 1
+    DimanchePaques = DateSerial(an, mois, jour)
+End Function
+
+Private Sub AjouterFerie(s As Worksheet, ByRef ligne As Long, d As Date, libelle As String)
+    s.Cells(ligne, 1).Value = d
+    s.Cells(ligne, 2).Value = libelle
+    ligne = ligne + 1
+End Sub
+
+Private Sub RemplirFeries(s As Worksheet, an As Long, ByRef ligne As Long)
+    Dim paques As Date
+    paques = DimanchePaques(an)
+    AjouterFerie s, ligne, DateSerial(an, 1, 1), "Jour de l'an"
+    AjouterFerie s, ligne, paques + 1, "Lundi de Pâques"
+    AjouterFerie s, ligne, DateSerial(an, 5, 1), "Fête du travail"
+    AjouterFerie s, ligne, DateSerial(an, 5, 8), "Victoire 1945"
+    AjouterFerie s, ligne, paques + 39, "Ascension"
+    AjouterFerie s, ligne, paques + 50, "Lundi de Pentecôte"
+    AjouterFerie s, ligne, DateSerial(an, 7, 14), "Fête nationale"
+    AjouterFerie s, ligne, DateSerial(an, 8, 15), "Assomption"
+    AjouterFerie s, ligne, DateSerial(an, 11, 1), "Toussaint"
+    AjouterFerie s, ligne, DateSerial(an, 11, 11), "Armistice"
+    AjouterFerie s, ligne, DateSerial(an, 12, 25), "Noël"
+End Sub
+
+Public Sub AjouterFeriesAnnee()
+    Dim rep As String, an As Long, s As Worksheet, ligne As Long
+    rep = InputBox("Année des jours fériés à ajouter (par exemple 2028) :", "Jours fériés")
+    If Len(Trim$(rep)) = 0 Then Exit Sub
+    If Not IsNumeric(rep) Then
+        MsgBox "Année invalide.", vbExclamation
+        Exit Sub
+    End If
+    an = CLng(Val(rep))
+    Set s = FeuilleReq(SH_FER)
+    ligne = s.Cells(s.Rows.Count, 1).End(xlUp).Row + 1
+    RemplirFeries s, an, ligne
+    MsgBox "Jours fériés de " & an & " ajoutés à la feuille 'Jours Fériés'.", vbInformation
+End Sub
+
+'--------------------------------------------------------------------------------
+' MISE EN FORME : petites procédures partagées
+'--------------------------------------------------------------------------------
+Private Sub FormatTitre(c As Range)
+    c.Font.Bold = True
+    c.Font.Size = 14
+    c.Font.Color = RGB(31, 78, 120)
+End Sub
+
+Private Sub StyleEntete(rng As Range)
+    rng.Font.Bold = True
+    rng.Interior.Color = RGB(68, 114, 196)
+    rng.Font.Color = RGB(255, 255, 255)
+    rng.HorizontalAlignment = xlCenter
+End Sub
+
+Private Sub Bordures(rng As Range)
+    With rng.Borders
+        .LineStyle = xlContinuous
+        .Weight = xlThin
+        .Color = RGB(166, 166, 166)
+    End With
+End Sub
+
+Private Sub EcrireLigne(s As Worksheet, r As Long, valeurs As Variant, Optional col As Long = 1)
+    Dim i As Long
+    For i = LBound(valeurs) To UBound(valeurs)
+        s.Cells(r, col + i - LBound(valeurs)).Value = valeurs(i)
+    Next i
+End Sub
+
+'--------------------------------------------------------------------------------
+' CONSTRUCTION DU CLASSEUR
+'--------------------------------------------------------------------------------
+Public Sub ConstruireClasseur()
+    Dim reponse As VbMsgBoxResult
+    reponse = MsgBox("Cette macro construit (ou reconstruit) les 5 feuilles du planning :" & vbCrLf & _
+                     "Saisie, Charge, Résumé, Équipe, Jours Fériés." & vbCrLf & vbCrLf & _
+                     "Les données des anciennes versions de ces feuilles seront effacées." & vbCrLf & _
+                     "Continuer ?", vbYesNo + vbQuestion, "Construction du classeur")
+    If reponse <> vbYes Then Exit Sub
+
+    Application.ScreenUpdating = False
+    On Error GoTo Erreur
+
+    Dim s As Worksheet, lo As ListObject, lr As ListRow, btn As Button
+    Dim ligne As Long, i As Long
+
+    ' ============================ FEUILLE ÉQUIPE ============================
+    Set s = FeuilleNeuve(SH_EQ, RGB(128, 128, 128))
+    s.Range("A1").Value = "MEMBRES DE L'ÉQUIPE"
+    FormatTitre s.Range("A1")
+    EcrireLigne s, 2, Array("Prénom", "Capacité (j/sem)", "Rôle / Notes")
+    StyleEntete s.Range("A2:C2")
+    s.Range("A3").Value = "Alice": s.Range("B3").Value = 5
+    s.Range("A4").Value = "Bruno": s.Range("B4").Value = 5
+    s.Range("A5").Value = "Chloé": s.Range("B5").Value = 4: s.Range("C5").Value = "Temps partiel (4 j/sem)"
+    s.Range("A6").Value = "David": s.Range("B6").Value = 5
+    Bordures s.Range("A2:C6")
+
+    s.Range("F1").Value = "ABSENCES (congés, formations...)"
+    FormatTitre s.Range("F1")
+    EcrireLigne s, 2, Array("Prénom", "Type", "Début", "Fin", "Commentaire"), 6
+    StyleEntete s.Range("F2:J2")
+    s.Range("F3").Value = "Alice": s.Range("G3").Value = "Congé"
+    s.Range("H3").Value = DateSerial(2026, 12, 21): s.Range("I3").Value = DateSerial(2027, 1, 1)
+    s.Range("J3").Value = "Congés de fin d'année"
+    s.Range("F4").Value = "Bruno": s.Range("G4").Value = "Formation"
+    s.Range("H4").Value = DateSerial(2026, 11, 16): s.Range("I4").Value = DateSerial(2026, 11, 17)
+    s.Range("J4").Value = "Formation sécurité"
+    s.Range("H3:I500").NumberFormat = "dd/mm/yyyy"
+    Bordures s.Range("F2:J4")
+
+    s.Range("L1").Value = "PARAMÈTRES"
+    FormatTitre s.Range("L1")
+    s.Range("L2").Value = "Début de la grille (lundi, vide = auto)"
+    s.Range("L3").Value = "Nombre de semaines"
+    s.Range("L4").Value = "Seuil sous-charge (%)"
+    s.Range("L5").Value = "Seuil surcharge (%)"
+    s.Range("L6").Value = "Capacité par défaut (j/sem)"
+    s.Range("M3").Value = 26
+    s.Range("M4").Value = 80
+    s.Range("M5").Value = 120
+    s.Range("M6").Value = 5
+    s.Range("L2:L6").Font.Bold = True
+    Bordures s.Range("L1:M6")
+
+    s.Columns(1).ColumnWidth = 14
+    s.Columns(2).ColumnWidth = 15
+    s.Columns(3).ColumnWidth = 24
+    s.Columns(6).ColumnWidth = 12
+    s.Columns(7).ColumnWidth = 12
+    s.Columns(8).ColumnWidth = 12
+    s.Columns(9).ColumnWidth = 12
+    s.Columns(10).ColumnWidth = 24
+    s.Columns(12).ColumnWidth = 36
+    s.Columns(13).ColumnWidth = 10
+
+    ' Nom dynamique pour la liste des membres : créé AVANT les validations qui
+    ' l'utilisent, sinon erreur "ListeEquipe n'est pas défini" à l'exécution
+    ThisWorkbook.Names.Add Name:="ListeEquipe", RefersTo:="='" & SH_EQ & "'!$A$3:$A$200"
+
+    ' Validations de la feuille Équipe
+    With s.Range("F3:F500").Validation
+        .Delete
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:="=ListeEquipe"
+    End With
+    With s.Range("G3:G500").Validation
+        .Delete
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:="Congé,Formation,Autre"
+    End With
+
+    ' ============================ FEUILLE JOURS FÉRIÉS ============================
+    Set s = FeuilleNeuve(SH_FER, RGB(128, 128, 128))
+    s.Range("A1").Value = "JOURS FÉRIÉS (France)"
+    FormatTitre s.Range("A1")
+    EcrireLigne s, 2, Array("Date", "Libellé")
+    StyleEntete s.Range("A2:B2")
+    ligne = 3
+    RemplirFeries s, 2026, ligne
+    RemplirFeries s, 2027, ligne
+    s.Range(s.Cells(3, 1), s.Cells(ligne - 1, 1)).NumberFormat = "dd/mm/yyyy"
+    s.Range("D2").Value = "Ajoutez ici vos jours exceptionnels (ponts, fermeture d'entreprise...), puis relancez la mise à jour."
+    s.Range("D2").Font.Italic = True
+    s.Range("D2").Font.Color = RGB(120, 120, 120)
+    s.Columns(1).ColumnWidth = 12
+    s.Columns(2).ColumnWidth = 22
+    Bordures s.Range(s.Cells(2, 1), s.Cells(ligne - 1, 2))
+
+    ' ============================ FEUILLE SAISIE ============================
+    Set s = FeuilleNeuve(SH_SAI, RGB(0, 153, 0))
+    s.Range("A1").Value = "SAISIE DES TÂCHES"
+    s.Rows(1).RowHeight = 24
+    FormatTitre s.Range("A1")
+    EcrireLigne s, 2, Array("N°", "Prénom", "Projet", "Description", "Durée (j ouvrés)", _
+                            "Début (vide = auto)", "Début effectif", "Fin calculée", _
+                            "Avancement (%)", "État", "Retard (j)", "Notes")
+    Set lo = s.ListObjects.Add(xlSrcRange, s.Range("A2:L2"), , xlYes)
+    lo.Name = "TblSaisie"
+    On Error Resume Next
+    lo.TableStyle = "TableStyleMedium9"
+    On Error GoTo Erreur
+    StyleEntete s.Range("A2:L2")
+    ' Bleu terne sur les en-têtes des colonnes calculées automatiquement
+    ' (Début effectif, Fin calculée, Retard) : elles se distinguent des
+    ' colonnes saisies sans crier sur la feuille
+    s.Range("G2").Interior.Color = RGB(158, 174, 204)
+    s.Range("H2").Interior.Color = RGB(158, 174, 204)
+    s.Range("K2").Interior.Color = RGB(158, 174, 204)
+
+    ' Exemples de tâches (remplaçables par vos données)
+    Set lr = lo.ListRows.Add
+    lr.Range.Value = Array(1, "Alice", "Projet Alpha", "Cadrage et spécifications", 5, _
+                           DateSerial(2026, 11, 9), Empty, Empty, 40, ETAT_EC, Empty, "")
+    Set lr = lo.ListRows.Add
+    lr.Range.Value = Array(2, "Alice", "Projet Alpha", "Développement module A", 8, _
+                           Empty, Empty, Empty, 0, Empty, Empty, "Début vide : s'enchaîne sur la tâche n°1")
+    Set lr = lo.ListRows.Add
+    lr.Range.Value = Array(3, "Bruno", "Projet Bêta", "Audit sécurité", 3, _
+                           DateSerial(2026, 11, 11), Empty, Empty, 60, ETAT_EC, Empty, "Le 11/11 (férié) est sauté")
+    Set lr = lo.ListRows.Add
+    lr.Range.Value = Array(4, "Chloé", "Projet Alpha", "Recette fonctionnelle", 6, _
+                           Empty, Empty, Empty, 0, Empty, Empty, "")
+    Set lr = lo.ListRows.Add
+    lr.Range.Value = Array(5, "David", "Projet Gamma", "Rédaction documentation", 2, _
+                           DateSerial(2026, 10, 26), Empty, Empty, 100, ETAT_T, Empty, "")
+    Set lr = lo.ListRows.Add
+    lr.Range.Value = Array(6, "Chloé", "Projet Bêta", "Refonte de la page d'accueil", 4, _
+                           Empty, Empty, Empty, 10, ETAT_EC, Empty, "")
+
+    ' Formats de colonnes
+    s.Range("F3:G1000").NumberFormat = "dd/mm/yyyy"
+    s.Range("H3:H1000").NumberFormat = "dd/mm/yyyy"
+    s.Range("I3:I1000").NumberFormat = "0"" %"""
+    s.Range("K3:K1000").NumberFormat = "0"
+    s.Range("D3:D1000").WrapText = True
+    s.Columns(1).ColumnWidth = 5
+    s.Columns(2).ColumnWidth = 12
+    s.Columns(3).ColumnWidth = 16
+    s.Columns(4).ColumnWidth = 42
+    s.Columns(5).ColumnWidth = 9
+    s.Columns(6).ColumnWidth = 12
+    s.Columns(7).ColumnWidth = 12
+    s.Columns(8).ColumnWidth = 12
+    s.Columns(9).ColumnWidth = 12
+    s.Columns(10).ColumnWidth = 15
+    s.Columns(11).ColumnWidth = 9
+    s.Columns(12).ColumnWidth = 36
+
+    ' Validations de saisie
+    With s.Range("B3:B1000").Validation
+        .Delete
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, Formula1:="=ListeEquipe"
+    End With
+    With s.Range("E3:E1000").Validation
+        .Delete
+        .Add Type:=xlValidateWholeNumber, AlertStyle:=xlValidAlertWarning, _
+             Operator:=xlBetween, Formula1:="0", Formula2:="1000"
+    End With
+    With s.Range("I3:I1000").Validation
+        .Delete
+        .Add Type:=xlValidateDecimal, AlertStyle:=xlValidAlertStop, _
+             Operator:=xlBetween, Formula1:="0", Formula2:="100"
+    End With
+    With s.Range("J3:J1000").Validation
+        .Delete
+        .Add Type:=xlValidateList, AlertStyle:=xlValidAlertStop, _
+             Formula1:=ETAT_NC & "," & ETAT_EC & "," & ETAT_T
+    End With
+
+    ' Mises en forme conditionnelles (État et Retard)
+    s.Range("J3:J1000").FormatConditions.Delete
+    With s.Range("J3:J1000").FormatConditions.Add(xlCellValue, xlEqual, """" & ETAT_T & """")
+        .Interior.Color = RGB(198, 239, 206)
+    End With
+    With s.Range("J3:J1000").FormatConditions.Add(xlCellValue, xlEqual, """" & ETAT_EC & """")
+        .Interior.Color = RGB(189, 215, 238)
+    End With
+    With s.Range("J3:J1000").FormatConditions.Add(xlCellValue, xlEqual, """" & ETAT_NC & """")
+        .Interior.Color = RGB(217, 217, 217)
+    End With
+    s.Range("K3:K1000").FormatConditions.Delete
+    With s.Range("K3:K1000").FormatConditions.Add(xlCellValue, xlGreater, "0")
+        .Font.Bold = True
+        .Font.Color = RGB(192, 0, 0)
+        .Interior.Color = RGB(255, 199, 206)
+    End With
+
+    ' Aide contextuelle sur les en-têtes
+    s.Range("F2").ClearComments
+    s.Range("F2").AddComment "Laissez vide pour enchaîner automatiquement après la fin de la tâche précédente de la même personne (ordre du tableau)."
+    s.Range("G2").ClearComments
+    s.Range("G2").AddComment "Calculé automatiquement (date retenue après jours fériés et absences)."
+    s.Range("H2").ClearComments
+    s.Range("H2").AddComment "Calculée automatiquement : durée en jours disponibles."
+    s.Range("K2").ClearComments
+    s.Range("K2").AddComment "Calculé : jours ouvrés entre la fin calculée et aujourd'hui si la tâche n'est pas terminée."
+
+    ' Bouton de mise à jour
+    Set btn = s.Buttons.Add(200, 2, 190, 20)
+    btn.Caption = "Mettre à jour le planning"
+    btn.OnAction = "MajTout"
+    btn.Font.Size = 10
+    btn.Font.Bold = True
+
+    ' ============================ FEUILLE CHARGE ============================
+    Set s = FeuilleNeuve(SH_CHA, RGB(0, 102, 204))
+    s.Range("A1").Value = "CHARGE PAR PERSONNE ET PAR SEMAINE"
+    s.Rows(1).RowHeight = 24
+    FormatTitre s.Range("A1")
+    Set btn = s.Buttons.Add(330, 2, 150, 20)
+    btn.Caption = "Mettre à jour"
+    btn.OnAction = "MajTout"
+    btn.Font.Size = 10
+    btn.Font.Bold = True
+
+    ' ============================ FEUILLE RÉSUMÉ ============================
+    Set s = FeuilleNeuve(SH_RES, RGB(237, 125, 49))
+    s.Range("A1").Value = "RÉSUMÉ NUMÉRIQUE DE LA CHARGE"
+    s.Rows(1).RowHeight = 24
+    FormatTitre s.Range("A1")
+    Set btn = s.Buttons.Add(330, 2, 150, 20)
+    btn.Caption = "Mettre à jour"
+    btn.OnAction = "MajTout"
+    btn.Font.Size = 10
+    btn.Font.Bold = True
+
+    ' ============================ NETTOYAGE ET ORDRE ============================
+    Application.DisplayAlerts = False
+    For i = ThisWorkbook.Worksheets.Count To 1 Step -1
+        If ThisWorkbook.Worksheets(i).Name <> SH_EQ And ThisWorkbook.Worksheets(i).Name <> SH_FER _
+           And ThisWorkbook.Worksheets(i).Name <> SH_SAI _
+           And ThisWorkbook.Worksheets(i).Name <> SH_CHA _
+           And ThisWorkbook.Worksheets(i).Name <> SH_RES Then
+            If Application.WorksheetFunction.CountA(ThisWorkbook.Worksheets(i).Cells) = 0 Then
+                ThisWorkbook.Worksheets(i).Delete
+            End If
+        End If
+    Next i
+    Application.DisplayAlerts = True
+
+    ThisWorkbook.Worksheets(SH_SAI).Move Before:=ThisWorkbook.Worksheets(1)
+    ThisWorkbook.Worksheets(SH_CHA).Move After:=ThisWorkbook.Worksheets(SH_SAI)
+    ThisWorkbook.Worksheets(SH_RES).Move After:=ThisWorkbook.Worksheets(SH_CHA)
+    ThisWorkbook.Worksheets(SH_EQ).Move After:=ThisWorkbook.Worksheets(SH_RES)
+    ThisWorkbook.Worksheets(SH_FER).Move After:=ThisWorkbook.Worksheets(SH_EQ)
+
+    ' Première mise à jour : dates, grille de charge et résumé
+    MajTout
+
+    ' Volets figés
+    ThisWorkbook.Worksheets(SH_SAI).Activate
+    ThisWorkbook.Worksheets(SH_SAI).Range("C3").Select
+    ActiveWindow.FreezePanes = True
+    ThisWorkbook.Worksheets(SH_CHA).Activate
+    ThisWorkbook.Worksheets(SH_CHA).Range("B4").Select
+    ActiveWindow.FreezePanes = True
+    ThisWorkbook.Worksheets(SH_SAI).Activate
+    ThisWorkbook.Worksheets(SH_SAI).Range("A3").Select
+
+    Application.ScreenUpdating = True
+    MsgBox "Le classeur est prêt !" & vbCrLf & vbCrLf & _
+           "- Saisissez vos tâches dans la feuille Saisie" & vbCrLf & _
+           "- Configurez l'équipe, les congés, formations et jours fériés" & vbCrLf & _
+           "- Cliquez sur 'Mettre à jour le planning' après chaque modification" & vbCrLf & vbCrLf & _
+           "Pensez à enregistrer le fichier au format .xlsm.", vbInformation, "Planning d'équipe"
+    Exit Sub
+Erreur:
+    Application.ScreenUpdating = True
+    Application.DisplayAlerts = True
+    MsgBox "Erreur pendant la construction : " & Err.Description, vbCritical
+End Sub
+
+Private Function FeuilleNeuve(nom As String, coulOnglet As Long) As Worksheet
+    Dim s As Worksheet
+    Set s = Feuille(nom)
+    If Not s Is Nothing Then
+        Application.DisplayAlerts = False
+        s.Delete
+        Application.DisplayAlerts = True
+    End If
+    Set FeuilleNeuve = ThisWorkbook.Worksheets.Add
+    FeuilleNeuve.Name = nom
+    FeuilleNeuve.Tab.Color = coulOnglet
+End Function
