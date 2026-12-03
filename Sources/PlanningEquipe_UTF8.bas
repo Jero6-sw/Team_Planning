@@ -347,6 +347,25 @@ Private Function ListeMembres() As Variant
     ListeMembres = res
 End Function
 
+Private Function MembreConnu(prenom As String) As Boolean
+    ' Vrai si le prénom figure dans la liste des membres de la feuille
+    ' Équipe (comparaison sans casse). Une tâche dont le prénom est
+    ' inconnu de l'équipe ne peut entrer dans AUCUNE charge : ni la
+    ' grille Charge ni le Résumé ne peuvent la rattacher à une personne.
+    ' D'où le signalement en rouge dans la feuille Saisie : c'est la
+    ' cause la plus fréquente de « charges à 0 » partout.
+    Dim membres As Variant, i As Long
+    membres = ListeMembres()
+    If IsArray(membres) Then
+        For i = 1 To UBound(membres)
+            If StrComp(prenom, CStr(membres(i)), vbTextCompare) = 0 Then
+                MembreConnu = True
+                Exit Function
+            End If
+        Next i
+    End If
+End Function
+
 Private Function Capacite(prenom As String) As Double
     ' Capacité hebdomadaire de la personne (colonne B de la feuille Équipe)
     Dim s As Worksheet, last As Long, i As Long
@@ -1070,6 +1089,17 @@ Public Sub RecalculerSaisie()
                     .Font.Color = coulTexteIncoherent
                 End With
             End If
+
+            ' Prénom inconnu de la feuille Équipe : la tâche ne peut
+            ' entrer dans aucune charge (grille Charge ni Résumé).
+            ' La cellule Prénom passe en rouge pour le signaler tout
+            ' de suite à la saisie.
+            If Not MembreConnu(prenom) Then
+                With lo.DataBodyRange.Cells(r, 2)
+                    .Interior.Color = coulFondIncoherent
+                    .Font.Color = coulTexteIncoherent
+                End With
+            End If
         End If
     Next r
     Application.ScreenUpdating = True
@@ -1285,9 +1315,11 @@ Public Sub MajResume()
     Dim dejaP As Collection
     Dim sumD As Double, sumDA As Double
     Dim rD As Long, rF As Long
-    Dim sommeCh As Double, nTachesSaisie As Long, nAvecDates As Long
-    Dim minDebT As Date, maxFinT As Date, prenomVu As Boolean
+    Dim sommeCh As Double, sommeDp As Double
+    Dim nTachesSaisie As Long, nAvecDates As Long, nTachesHorizon As Long
+    Dim minDebT As Date, maxFinT As Date
     Dim txtDiag As String, pT As String
+    Dim inconnus As New Collection
 
     Set s = FeuilleReq(SH_RES)
     InitCouleurs
@@ -1299,27 +1331,37 @@ Public Sub MajResume()
 
     ' Scan préalable des tâches pour le diagnostic « charges nulles » :
     ' combien de tâches sont saisies, combien ont des dates calculées,
-    ' et au moins un prénom correspond-il à un membre de l'équipe ?
+    ' combien chevauchent l'horizon, et les tâches de l'horizon
+    ' appartiennent-elles toutes à des membres de l'équipe ?
     nTachesSaisie = 0
     nAvecDates = 0
+    nTachesHorizon = 0
     minDebT = 0
     maxFinT = 0
-    prenomVu = False
     If Not lo Is Nothing Then
         If Not lo.DataBodyRange Is Nothing Then
             For i = 1 To lo.DataBodyRange.Rows.Count
                 pT = Trim$(CStr(lo.DataBodyRange.Cells(i, 2).Value))
                 If Len(pT) > 0 Then
                     nTachesSaisie = nTachesSaisie + 1
-                    For w = 1 To nM
-                        If StrComp(pT, CStr(membres(w)), vbTextCompare) = 0 Then prenomVu = True
-                    Next w
                     If IsDate(lo.DataBodyRange.Cells(i, 7).Value) And IsDate(lo.DataBodyRange.Cells(i, 8).Value) Then
                         nAvecDates = nAvecDates + 1
                         deb = Int(CDate(lo.DataBodyRange.Cells(i, 7).Value))
                         fin = Int(CDate(lo.DataBodyRange.Cells(i, 8).Value))
                         If minDebT = 0 Or deb < minDebT Then minDebT = deb
                         If fin > maxFinT Then maxFinT = fin
+                        ' La tâche chevauche-t-elle l'horizon ? (même test
+                        ' que l'affichage des trigrammes de la grille)
+                        If deb <= finGrille And fin >= debLundi Then
+                            nTachesHorizon = nTachesHorizon + 1
+                            ' Prénom inconnu de l'équipe : la tâche ne peut
+                            ' compter dans la charge d'aucune personne
+                            If Not MembreConnu(pT) Then
+                                On Error Resume Next
+                                inconnus.Add pT, pT    ' doublon ignoré
+                                On Error GoTo 0
+                            End If
+                        End If
                     End If
                 End If
             Next i
@@ -1358,6 +1400,7 @@ Public Sub MajResume()
             dp = dp + MinD(JoursDispoEntre(p, lundi, lundi + 4), Capacite(p))
         Next w
         sommeCh = sommeCh + ch
+        sommeDp = sommeDp + dp
         Call CompterTaches(p, nNC, nEC, nT, ret)
         s.Cells(r, 1).Value = p
         s.Cells(r, 2).Value = ch
@@ -1384,17 +1427,24 @@ Public Sub MajResume()
     End If
 
     ' Diagnostic : toutes les charges nulles alors que des tâches sont
-    ' saisies ? La cause la plus probable est affichée en rouge pour
-    ' dépanner (le calcul est identique à celui de la grille Charge :
-    ' la même fonction ChargeSemaine est utilisée, donc si la grille
-    ' affiche des trigrammes, une charge nulle ici vient des données).
+    ' saisies ? La cause EXACTE est affichée en rouge pour dépanner
+    ' (le calcul est identique à celui de la grille Charge : la même
+    ' fonction ChargeSemaine est utilisée des deux côtés).
     If nM > 0 And nTachesSaisie > 0 And sommeCh <= 0 Then
         If nAvecDates = 0 Then
             txtDiag = "Charge nulle : les colonnes « Début effectif » et « Fin calculée » de la feuille Saisie sont vides ou ne contiennent pas de dates. Lancez MajTout pour recalculer le planning."
-        ElseIf Not prenomVu Then
-            txtDiag = "Charge nulle : aucun prénom du tableau Saisie ne correspond à un membre de la feuille Équipe. Vérifiez l'orthographe des prénoms."
-        ElseIf maxFinT < debLundi Or minDebT > finGrille Then
-            txtDiag = "Charge nulle : toutes les tâches sont en dehors de l'horizon d'affichage. Videz la cellule M2 de la feuille Équipe (Début de la grille) ou augmentez le nombre de semaines (M3)."
+        ElseIf nTachesHorizon = 0 Then
+            txtDiag = "Charge nulle : aucune tâche ne chevauche l'horizon d'affichage (du " & Format$(debLundi, "dd/mm/yyyy") & " au " & Format$(finGrille, "dd/mm/yyyy") & "), les tâches vont du " & Format$(minDebT, "dd/mm/yyyy") & " au " & Format$(maxFinT, "dd/mm/yyyy") & ". Videz la cellule M2 de la feuille Équipe (Début de la grille) ou augmentez le nombre de semaines (M3)."
+        ElseIf inconnus.Count > 0 Then
+            txtDiag = "Charge nulle : les tâches planifiées dans l'horizon appartiennent à des prénoms absents de la feuille Équipe :"
+            For w = 1 To inconnus.Count
+                If w > 6 Then Exit For
+                txtDiag = txtDiag & " «" & inconnus(w) & "»"
+                If w < inconnus.Count And w < 6 Then txtDiag = txtDiag & ","
+            Next w
+            txtDiag = txtDiag & ". Ajoutez ces personnes dans la feuille Équipe ou corrigez les prénoms dans Saisie (les prénoms inconnus y sont signalés en rouge)."
+        ElseIf sommeDp <= 0 Then
+            txtDiag = "Charge nulle : aucun membre n'a de jour disponible sur l'horizon. Vérifiez les absences de la feuille Équipe (des dates de congé trop larges rendent une personne indisponible)."
         Else
             txtDiag = "Charge nulle : aucune journée disponible n'est couverte par une tâche. Vérifiez les dates des tâches (Saisie) et les absences (feuille Équipe)."
         End If
