@@ -23,6 +23,9 @@
 //    - ABSENCES (S9) : le type d'absence ("Congé", "Formation") est
 //      reconnu sans tenir compte de la casse ni des accents ("Congés",
 //      "congé payé"...) - miroir de NormaliserType / EstTypeAbsence.
+//    - DIAGNOSTIC (S10) : des tâches planifiées dans l'horizon pour des
+//      prénoms absents de la feuille Équipe donnent des charges PAR
+//      PERSONNE nulles ; le diagnostic du Résumé doit les nommer.
 //  Code de sortie : 0 = tous les scénarios passent, 1 = au moins un écart.
 // ============================================================================
 
@@ -222,6 +225,45 @@ function resumerEquipe(sc) {
     personnes.push({ prenom: p, charge: ch, dispo: dp, taux: dp > 0 ? ch / dp : 0 });
   }
   return { debLundi: debLundi, nbSem: nbSem, personnes: personnes };
+}
+
+function diagnostiquer(sc) {
+  // Miroir du scan de diagnostic de MajResume (charges nulles) :
+  // renvoie la branche choisie + les détails pour vérification.
+  var res = recalculer(sc);
+  var som = resumerEquipe(sc);
+  var membres = sc.membres || [];
+  var nbSem = sc.nbSemaines || 26;
+  var finGrille = som.debLundi + 7 * nbSem - 1;
+  var nAvecDates = 0;
+  var nTachesHorizon = 0;
+  var inconnus = [];
+  for (var i = 0; i < res.length; i = i + 1) {
+    nAvecDates = nAvecDates + 1;   // toutes les tâches du stimulus ont des dates
+    var deb = numeroJour(res[i].debut);
+    var fin = numeroJour(res[i].fin);
+    if (deb <= finGrille && fin >= som.debLundi) {
+      nTachesHorizon = nTachesHorizon + 1;
+      var connu = false;
+      for (var m = 0; m < membres.length; m = m + 1) {
+        if (membres[m].prenom.toLowerCase() === res[i].prenom.toLowerCase()) { connu = true; }
+      }
+      if (!connu && inconnus.indexOf(res[i].prenom) < 0) { inconnus.push(res[i].prenom); }
+    }
+  }
+  var sommeCh = 0;
+  var sommeDp = 0;
+  for (var p = 0; p < som.personnes.length; p = p + 1) {
+    sommeCh = sommeCh + som.personnes[p].charge;
+    sommeDp = sommeDp + som.personnes[p].dispo;
+  }
+  var branche = "ok";
+  if (nAvecDates === 0) { branche = "dates"; }
+  else if (nTachesHorizon === 0) { branche = "horizon"; }
+  else if (inconnus.length > 0) { branche = "inconnus"; }
+  else if (sommeDp <= 0) { branche = "dispo"; }
+  else if (sommeCh <= 0) { branche = "generique"; }
+  return { branche: branche, inconnus: inconnus, personnes: som.personnes };
 }
 
 // ---------------------------------------------------------------------------
@@ -559,6 +601,29 @@ var SCENARIO_ABSENCES = {
   ]
 };
 
+// S10 : prénoms inconnus de la feuille Équipe. Les tâches planifiées dans
+// l'horizon appartiennent à des personnes absentes de l'équipe (Jean,
+// Marie) : la charge PAR PERSONNE est nulle partout et le diagnostic du
+// Résumé doit nommer ces prénoms. La tâche d'Alice, loin dans le futur
+// (juin 2028), reste hors horizon : elle ne doit rien changer.
+var SCENARIO_INCONNUS = {
+  nom: "S10",
+  description: "Prenoms inconnus de l'equipe : charges PAR PERSONNE nulles et diagnostic nommant les prenoms concernes",
+  aujourdhui: "2026-12-03",
+  feries: [],
+  absences: [],
+  membres: [
+    { prenom: "Alice", capacite: 5 },
+    { prenom: "Bruno", capacite: 5 }
+  ],
+  nbSemaines: 26,
+  taches: [
+    { prenom: "Jean", projet: "Projet Delta", etat: "NC", avancement: 0, duree: 3, debut: "2026-12-03" },
+    { prenom: "Marie", projet: "Projet Delta", etat: "NC", avancement: 0, duree: 4, debut: "2026-12-04" },
+    { prenom: "Alice", projet: "Projet Alpha", etat: "NC", avancement: 0, duree: 2, debut: "2028-06-01" }
+  ]
+};
+
 // ---------------------------------------------------------------------------
 // 4bis. RÉSULTATS ATTENDUS du moteur (S1 à S7).
 //    Debut calcule, fin calculee et retard attendus pour chaque tâche,
@@ -682,7 +747,34 @@ function principal() {
   console.log("  => " + (s9ok ? "conforme" : "EN ECART"));
   console.log("");
 
-  var total = SCENARIOS.length + 2;
+  // ---- S10 : diagnostic des prénoms inconnus de l'équipe ----
+  console.log(SCENARIO_INCONNUS.nom + " : " + SCENARIO_INCONNUS.description);
+  var diag10 = diagnostiquer(SCENARIO_INCONNUS);
+  var s10ok = true;
+  var attInconnus = "Jean,Marie";   // ordre du tableau de saisie, dédoublonné
+  var inconnus10 = diag10.inconnus.join(",");
+  var ok10 = diag10.branche === "inconnus" && inconnus10 === attInconnus;
+  if (!ok10) { s10ok = false; echecs = echecs + 1; }
+  console.log("  " + (ok10 ? "OK   " : "ECHEC") + " diagnostic : branche « "
+    + diag10.branche + " », prénoms inconnus «" + inconnus10
+    + "» (attendu : inconnus, «" + attInconnus + "»)");
+  for (var p10 = 0; p10 < diag10.personnes.length; p10 = p10 + 1) {
+    var pers10 = diag10.personnes[p10];
+    var okP10 = pers10.charge === 0 && pers10.dispo > 0;
+    if (!okP10) { s10ok = false; echecs = echecs + 1; }
+    console.log("  " + (okP10 ? "OK   " : "ECHEC") + " " + pers10.prenom
+      + " : charge " + pers10.charge + " j (attendu 0), dispo " + pers10.dispo + " j");
+  }
+  // S8 doit rester au vert : données d'exemple, tout est connu
+  var diag8 = diagnostiquer(SCENARIO_RESUME);
+  var ok8d = diag8.branche === "ok";
+  if (!ok8d) { s10ok = false; echecs = echecs + 1; }
+  console.log("  " + (ok8d ? "OK   " : "ECHEC")
+    + " S8 (données d'exemple) : diagnostic « " + diag8.branche + " » (attendu : ok)");
+  console.log("  => " + (s10ok ? "conforme" : "EN ECART"));
+  console.log("");
+
+  var total = SCENARIOS.length + 3;
   if (echecs === 0) {
     console.log(total + "/" + total + " scenarios conformes : BANC DE TEST REUSSI");
   } else {
