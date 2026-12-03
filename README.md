@@ -27,7 +27,7 @@ Syntaxe vérifiée pour **Office 2024** et **Microsoft 365**, compatible Excel 2
 ## Feuilles du classeur
 
 - **Saisie** : une ligne = une tâche (prénom, projet, description, durée en jours ouvrés, début optionnel, avancement, état, retard). Début laissé vide = enchaînement automatique sur la tâche précédente de la même personne. Dates, retards et états calculés automatiquement ; les lignes saisies juste sous le tableau sont intégrées automatiquement au tableau. Mise en évidence : lignes terminées grisées, tâches en cours en texte bleu, état orange si une tâche non commencée a dépassé sa date de début, rouge si l'état contredit l'avancement.
-- **Charge** : grille personnes x semaines (ISO), code couleur selon le taux de charge (vert clair / vert / orange / rouge, gris si semaine indisponible), capacité et total équipe, grille des absences (congés, formations), légende.
+- **Charge** : grille personnes x semaines (ISO), code couleur selon le taux de charge (vert clair / vert / orange / rouge, gris si semaine indisponible). Chaque case affiche les trigrammes des projets traités cette semaine (3 premières lettres du nom, un par ligne si plusieurs). Capacité et total équipe, grille des absences (congés, formations), légende.
 - **Résumé** : charge par personne, par projet (avancement pondéré), par semaine, et compteurs de tâches.
 - **Équipe** : membres et capacités (temps partiel géré), absences datées (congés, formations), paramètres configurables (horizon en semaines, seuils de couleur, capacité par défaut).
 - **Jours Fériés** : jours fériés français calculés automatiquement (Pâques, Ascension, Pentecôte inclus) + jours exceptionnels libres (ponts, fermetures).
@@ -37,8 +37,9 @@ Syntaxe vérifiée pour **Office 2024** et **Microsoft 365**, compatible Excel 2
 - Jour disponible = lundi à vendredi, hors jours fériés, hors absences de la personne.
 - Fin théorique = durée en jours disponibles à partir du début effectif (un congé pendant la tâche la décale).
 - Fin calculée = projection tenant compte d'aujourd'hui et de l'avancement : tâche en cours = reste à faire (durée x (100 - avancement) %, arrondi au jour supérieur) planifié depuis aujourd'hui ; tâche non commencée dont le début est dépassé = durée complète depuis aujourd'hui ; autres cas = fin théorique.
+- **100 % maximum par personne** : si plusieurs tâches d'une même personne se chevauchent, elles se partagent ses jours disponibles à parts égales (2 tâches simultanées = 50 % chacune, donc 2 fois plus longtemps, 3 tâches = 33 % chacune) ; les fins calculées en tiennent compte et la charge compte chaque jour couvert une seule fois.
 - Retard = écart en jours ouvrés entre la fin calculée et la fin théorique.
-- Charge d'une semaine = jours couverts par les tâches, ramenés à la capacité de la personne.
+- Charge d'une semaine = jours disponibles couverts par au moins une tâche (un jour chevauché par plusieurs tâches ne compte qu'une fois), ramenés à la capacité de la personne.
 
 ## Macros disponibles (`Alt + F8`)
 
