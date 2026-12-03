@@ -26,9 +26,9 @@ Syntaxe vérifiée pour **Office 2024** et **Microsoft 365**, compatible Excel 2
 
 ## Feuilles du classeur
 
-- **Saisie** : une ligne = une tâche (prénom, projet, description, durée en jours ouvrés, début optionnel, avancement, état, retard). Début laissé vide = enchaînement automatique sur la tâche précédente de la même personne. Dates, retards et états calculés automatiquement ; les lignes saisies juste sous le tableau sont intégrées automatiquement au tableau. Mise en évidence : lignes terminées grisées, tâches en cours en texte bleu, état orange si une tâche non commencée a dépassé sa date de début, rouge si l'état contredit l'avancement.
-- **Charge** : grille personnes x semaines (ISO), code couleur selon le taux de charge (vert clair / vert / orange / rouge, gris si semaine indisponible). Chaque case affiche les trigrammes des projets traités cette semaine (3 premières lettres du nom, un par ligne si plusieurs). Capacité et total équipe, grille des absences (congés, formations), légende.
-- **Résumé** : charge par personne, par projet (avancement pondéré), par semaine, et compteurs de tâches.
+- **Saisie** : une ligne = une tâche (prénom, projet, description, durée en jours ouvrés, début optionnel, avancement, état, retard). Début laissé vide = enchaînement automatique sur la tâche précédente de la même personne. Numéros de tâche, dates, retards et états recalculés automatiquement à chaque mise à jour (en-têtes des colonnes calculées en bleu terne) ; les lignes saisies juste sous le tableau sont intégrées automatiquement au tableau. Mise en évidence : lignes terminées grisées, tâches en cours en texte bleu, état orange si une tâche non commencée a dépassé sa date de début, rouge si l'état contredit l'avancement.
+- **Charge** : grille personnes x semaines (ISO), code couleur selon le taux de charge (vert clair / vert / orange / rouge, gris si semaine indisponible). Chaque case affiche les trigrammes des projets traités cette semaine (3 premières lettres du nom, un par ligne si plusieurs ; dates et trigrammes en police 8). Capacité et total équipe, grille des absences (type reconnu sans tenir compte de la casse ni des accents : « Congés » ou « congé payé » comptent comme « Congé »), légende.
+- **Résumé** : charge par personne, par projet (avancement pondéré), par semaine, et compteurs de tâches. Si toutes les charges ressortent à 0 alors que des tâches sont saisies, un message rouge indique la cause la plus probable (recalcul non fait, prénoms inconnus dans Équipe, tâches hors horizon...).
 - **Équipe** : membres et capacités (temps partiel géré), absences datées (congés, formations), paramètres configurables (horizon en semaines, seuils de couleur, capacité par défaut).
 - **Jours Fériés** : jours fériés français calculés automatiquement (Pâques, Ascension, Pentecôte inclus) + jours exceptionnels libres (ponts, fermetures).
 
@@ -51,4 +51,4 @@ Syntaxe vérifiée pour **Office 2024** et **Microsoft 365**, compatible Excel 2
 
 ## Regénérer les fichiers générés
 
-Toute modification de `Sources/PlanningEquipe_UTF8.bas` ou de `Documents/odt-src/` déclenche l'action GitHub `build-assets`, qui régénère le module ANSI (`Sources/PlanningEquie.bas`) et l'ODT, puis les commit automatiquement dans le dépôt.
+Toute modification de `Sources/PlanningEquipe_UTF8.bas` ou de `Documents/odt-src/` déclenche l'action GitHub `build-assets`, qui régénère le module ANSI (`Sources/PlanningEquipe.bas`) et l'ODT, puis les commit automatiquement dans le dépôt.
