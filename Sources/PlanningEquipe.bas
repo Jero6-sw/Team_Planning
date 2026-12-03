@@ -449,24 +449,13 @@ Private Function JoursAbsence(prenom As String, d1 As Date, d2 As Date, typ As S
 End Function
 
 Private Function AutoDebutGrille() As Date
-    ' Début automatique de la grille : le plus ancien entre aujourd'hui
-    ' et les débuts effectifs des tâches
-    Dim d As Date, lo As ListObject, r As Long, v As Variant
-    d = Date
-    Set lo = TableSaisie()
-    If Not lo Is Nothing Then
-        If Not lo.DataBodyRange Is Nothing Then
-            For r = 1 To lo.DataBodyRange.Rows.Count
-                v = lo.DataBodyRange.Cells(r, 7).Value
-                If IsDate(v) Then
-                    ' Int(CDate(v)) : le jour sans heure ; on retient le
-                    ' début effectif le plus ancien trouvé.
-                    If Int(CDate(v)) < d Then d = Int(CDate(v))
-                End If
-            Next r
-        End If
-    End If
-    AutoDebutGrille = d
+    ' Début automatique de la grille : la semaine EN COURS. Horizon
+    ' ramène ensuite au lundi : la grille commence au lundi de la
+    ' semaine d'aujourd'hui, les semaines passées ne sont plus
+    ' affichées et les charges (Résumé, grille Charge) ne comptent que
+    ' depuis ce lundi. Une date explicite en M2 de la feuille Équipe
+    ' prime toujours sur ce comportement automatique.
+    AutoDebutGrille = Date
 End Function
 
 Private Sub Horizon(ByRef debLundi As Date, ByRef nbSem As Long, _
@@ -503,6 +492,21 @@ Private Function ChargeSemaine(prenom As String, d1 As Date, d2 As Date, _
     ' sont prises en compte.
     Dim lo As ListObject, r As Long
     Dim d As Date, deb As Date, fin As Date, couvert As Boolean
+    Dim prjF As String, tousProjets As Boolean
+    ' L'argument "projet" est OPTIONAL : absent (IsMissing) ou vide, la
+    ' charge couvre TOUS les projets de la personne. On le convertit en
+    ' texte UNE SEULE FOIS, avant les boucles : CStr sur un argument
+    ' OMIS doit être évité (l'état Missing n'est pas Empty, la
+    ' comparaison ne correspondait alors à aucune tâche : c'était le
+    ' bug des « charges à 0 » du tableau PAR PERSONNE, qui appelle
+    ' ChargeSemaine SANS filtre projet alors que PAR PROJET le passe).
+    tousProjets = True
+    If Not IsMissing(projet) Then
+        If Not IsEmpty(projet) Then
+            prjF = CStr(projet)
+            tousProjets = False
+        End If
+    End If
     Set lo = TableSaisie()
     If lo Is Nothing Then Exit Function
     If lo.DataBodyRange Is Nothing Then Exit Function
@@ -512,8 +516,8 @@ Private Function ChargeSemaine(prenom As String, d1 As Date, d2 As Date, _
             For r = 1 To lo.DataBodyRange.Rows.Count
                 If couvert Then Exit For
                 If StrComp(Trim$(CStr(lo.DataBodyRange.Cells(r, 2).Value)), prenom, vbTextCompare) = 0 Then
-                    If IsEmpty(projet) Or _
-                       StrComp(Trim$(CStr(lo.DataBodyRange.Cells(r, 3).Value)), CStr(projet), vbTextCompare) = 0 Then
+                    If tousProjets Or _
+                       StrComp(Trim$(CStr(lo.DataBodyRange.Cells(r, 3).Value)), prjF, vbTextCompare) = 0 Then
                         If IsDate(lo.DataBodyRange.Cells(r, 7).Value) And IsDate(lo.DataBodyRange.Cells(r, 8).Value) Then
                             ' Bornes de tâche ramenées au jour entier
                             ' (Int supprime l'heure éventuelle)
