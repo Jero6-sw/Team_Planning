@@ -12,7 +12,8 @@ Option Explicit
 '
 '  FEUILLES GÉRÉES :
 '    Saisie       : 1 ligne = 1 tâche (prénom, projet, description, durée...)
-'    Charge       : grille de charge par personne et par semaine (vision couleur)
+'    Charge       : grille de charge par personne et par semaine (vision couleur,
+'                   trigrammes des projets traités dans chaque case)
 '    Résumé       : résumé numérique (personnes, projets, semaines, tâches)
 '    Équipe       : membres, absences (congés / formations), paramètres
 '    Jours Fériés : jours fériés France + jours exceptionnels (ponts...)
@@ -27,12 +28,18 @@ Option Explicit
 '      depuis aujourd'hui ; non commencée dont le début est dépassé =
 '      durée complète depuis aujourd'hui ; autres cas = fin théorique
 '      (début + durée en jours disponibles)
+'    - 100 % maximum par personne : si plusieurs tâches d'une même
+'      personne se chevauchent, elles se partagent ses jours disponibles
+'      (2 tâches simultanées = 50 % chacune, donc 2 fois plus longtemps,
+'      3 tâches = 33 % chacune, etc.) ; les fins calculées en tiennent
+'      compte et la charge compte chaque jour couvert une seule fois
 '    - Retard = écart en jours ouvrés entre la fin calculée et la fin théorique
 '    - Mise en évidence (Saisie) : lignes terminées grisées, tâches en
 '      cours en texte bleu, cellule État en orange si une tâche non
 '      commencée a dépassé sa date de début, cellules Avancement et État
 '      en rouge si l'état contredit l'avancement
-'    - Charge d'une semaine = jours de tâches réellement disponibles dans la semaine,
+'    - Charge d'une semaine = jours disponibles couverts par au moins une
+'      tâche (un jour chevauché par plusieurs tâches ne compte qu'une fois),
 '      ramenés à la capacité de la personne (colonne Capacité de la feuille Équipe)
 '
 '  COMPATIBILITÉ (syntaxe vérifiée) :
@@ -62,6 +69,9 @@ Private Const SH_FER As String = "Jours Fériés"
 Private Const ETAT_NC As String = "Non commencée"
 Private Const ETAT_EC As String = "En cours"
 Private Const ETAT_T As String = "Terminée"
+
+' Tolerance de comparaison des restes a faire (doubles en cours de simulation)
+Private Const EPS_TRAVAIL As Double = 0.000001
 
 ' Couleurs de la grille de charge : modifiez les valeurs dans InitCouleurs
 Private coulVertClair As Long
@@ -437,31 +447,97 @@ Private Sub Horizon(ByRef debLundi As Date, ByRef nbSem As Long, _
     debLundi = dt - (Weekday(dt, vbMonday) - 1)
 End Sub
 
-Private Function ChargeSemaine(prenom As String, d1 As Date, d2 As Date) As Double
-    ' Charge planifiée de la personne entre d1 et d2 (jours couverts par des tâches)
+Private Function ChargeSemaine(prenom As String, d1 As Date, d2 As Date, _
+                               Optional projet As Variant) As Double
+    ' Charge planifiée de la personne entre d1 et d2. Avec le partage de
+    ' capacité (100 % maximum par personne), un jour disponible ne compte
+    ' qu'UNE seule fois, même si plusieurs tâches se chevauchent ce
+    ' jour-là. Si "projet" est fourni, seules les tâches de ce projet
+    ' sont prises en compte.
     Dim lo As ListObject, r As Long
-    Dim deb As Date, fin As Date, a As Date, b As Date
+    Dim d As Date, deb As Date, fin As Date, couvert As Boolean
     Set lo = TableSaisie()
     If lo Is Nothing Then Exit Function
     If lo.DataBodyRange Is Nothing Then Exit Function
+    For d = d1 To d2
+        If JourDispo(prenom, d) Then
+            couvert = False
+            For r = 1 To lo.DataBodyRange.Rows.Count
+                If couvert Then Exit For
+                If StrComp(Trim$(CStr(lo.DataBodyRange.Cells(r, 2).Value)), prenom, vbTextCompare) = 0 Then
+                    If IsEmpty(projet) Or _
+                       StrComp(Trim$(CStr(lo.DataBodyRange.Cells(r, 3).Value)), CStr(projet), vbTextCompare) = 0 Then
+                        If IsDate(lo.DataBodyRange.Cells(r, 7).Value) And IsDate(lo.DataBodyRange.Cells(r, 8).Value) Then
+                            ' Bornes de tâche ramenées au jour entier
+                            ' (Int supprime l'heure éventuelle)
+                            deb = Int(CDate(lo.DataBodyRange.Cells(r, 7).Value))
+                            fin = Int(CDate(lo.DataBodyRange.Cells(r, 8).Value))
+                            If deb <= d And d <= fin Then couvert = True
+                        End If
+                    End If
+                End If
+            Next r
+            If couvert Then ChargeSemaine = ChargeSemaine + 1
+        End If
+    Next d
+End Function
+
+Private Function TrigrammesSemaine(prenom As String, d1 As Date, d2 As Date) As String
+    ' Trigrammes des projets traités par la personne entre d1 et d2 :
+    ' les 3 premières lettres du nom de chaque projet ayant au moins une
+    ' tâche sur la période, triés par ordre alphabétique, assemblés avec
+    ' un retour à la ligne entre chaque trigramme (une ligne par projet
+    ' dans la case de la grille de charge)
+    Dim lo As ListObject, r As Long
+    Dim prj As String, temp As String
+    Dim deb As Date, fin As Date
+    Dim t() As String, nb As Long
+    Dim i As Long, j As Long, k As Long
+    Set lo = TableSaisie()
+    If lo Is Nothing Then Exit Function
+    If lo.DataBodyRange Is Nothing Then Exit Function
+    nb = 0
     For r = 1 To lo.DataBodyRange.Rows.Count
         If StrComp(Trim$(CStr(lo.DataBodyRange.Cells(r, 2).Value)), prenom, vbTextCompare) = 0 Then
             If IsDate(lo.DataBodyRange.Cells(r, 7).Value) And IsDate(lo.DataBodyRange.Cells(r, 8).Value) Then
-                ' Début et fin de tâche ramenés au jour entier
-                ' (Int supprime l'heure éventuelle de la saisie)
+                ' Bornes de tâche ramenées au jour entier
+                ' (Int supprime l'heure éventuelle)
                 deb = Int(CDate(lo.DataBodyRange.Cells(r, 7).Value))
                 fin = Int(CDate(lo.DataBodyRange.Cells(r, 8).Value))
+                ' La tâche touche-t-elle la période [d1;d2] ?
                 If deb <= d2 And fin >= d1 Then
-                    ' Intersection [deb;fin] avec [d1;d2] : MaxD/MinD
-                    ' travaillent ici sur des Dates grâce à leur type
-                    ' Double (conversion sans perte, voir "ASTUCE VBA").
-                    a = MaxD(deb, d1)
-                    b = MinD(fin, d2)
-                    ChargeSemaine = ChargeSemaine + JoursDispoEntre(prenom, a, b)
+                    prj = Trim$(CStr(lo.DataBodyRange.Cells(r, 3).Value))
+                    If Len(prj) > 0 Then
+                        ' Projet pas encore dans la liste (comparaison
+                        ' sans casse, comme partout dans le module)
+                        k = 0
+                        For i = 1 To nb
+                            If StrComp(t(i), prj, vbTextCompare) = 0 Then k = 1
+                        Next i
+                        If k = 0 Then
+                            nb = nb + 1
+                            ReDim Preserve t(1 To nb)
+                            t(nb) = prj
+                        End If
+                    End If
                 End If
             End If
         End If
     Next r
+    ' Tri alphabétique (tri à bulles : le nombre de projets par
+    ' personne et par semaine est très faible)
+    For i = 1 To nb - 1
+        For j = i + 1 To nb
+            If StrComp(t(j), t(i), vbTextCompare) < 0 Then
+                temp = t(i): t(i) = t(j): t(j) = temp
+            End If
+        Next j
+    Next i
+    ' Assemblage : vbLf est le retour à la ligne dans une cellule
+    For i = 1 To nb
+        TrigrammesSemaine = TrigrammesSemaine & Left$(t(i), 3)
+        If i < nb Then TrigrammesSemaine = TrigrammesSemaine & vbLf
+    Next i
 End Function
 
 Private Function CoulCharge(charge As Double, dispo As Double, _
@@ -576,15 +652,119 @@ Private Function EstLigneVide(s As Worksheet, r As Long, col1 As Long, nb As Lon
     EstLigneVide = True
 End Function
 
+Private Sub PartagerCapacite(n As Long, tPrenom() As String, tSimul() As Boolean, _
+                             tDemarr() As Date, tReste() As Double, tFin() As Date)
+    ' PARTAGE DE LA CAPACITÉ : 100 % MAXIMUM PAR PERSONNE
+    ' Quand plusieurs tâches d'une même personne se chevauchent, elles se
+    ' partagent ses jours disponibles à parts égales : 2 tâches simultanées
+    ' avancent à 50 % chacune (donc durent 2 fois plus longtemps), 3 tâches
+    ' à 33 % chacune, etc. Une tâche isolée avance à 100 %.
+    ' Principe : une simulation jour par jour. Chaque jour disponible de la
+    ' personne, chaque tâche démarrée et non terminée consomme 1/k journée,
+    ' k étant le nombre de tâches actives ce jour-là. La fin calculée d'une
+    ' tâche est le jour où son reste à faire atteint zéro.
+    Dim dejaVues As New Collection      ' personnes déjà simulées
+    Dim idx() As Long, restes() As Double
+    Dim i As Long, j As Long, k As Long, nbT As Long
+    Dim p As String
+    Dim d As Date, dMin As Date, total As Double, garde As Long
+    Dim fini As Boolean
+
+    For i = 1 To n
+        p = tPrenom(i)
+        If Len(p) > 0 Then
+            ' Chaque personne n'est simulée qu'une seule fois
+            On Error Resume Next
+            dejaVues.Add p, p
+            If Err.Number = 0 Then
+                On Error GoTo 0
+                ' Rassembler les tâches à simuler de cette personne
+                nbT = 0
+                For j = 1 To n
+                    If tSimul(j) And StrComp(tPrenom(j), p, vbTextCompare) = 0 Then nbT = nbT + 1
+                Next j
+                If nbT > 0 Then
+                    ReDim idx(1 To nbT)
+                    ReDim restes(1 To nbT)
+                    k = 0
+                    dMin = 0
+                    total = 0
+                    For j = 1 To n
+                        If tSimul(j) And StrComp(tPrenom(j), p, vbTextCompare) = 0 Then
+                            k = k + 1
+                            idx(k) = j
+                            restes(k) = tReste(j)
+                            ' Premier démarrage rencontré, puis minimum
+                            ' (dMin = 0, soit le 30/12/1899 en VBA : avant
+                            ' toute date réelle, voir "ASTUCE VBA")
+                            If k = 1 Then
+                                dMin = tDemarr(j)
+                            ElseIf tDemarr(j) < dMin Then
+                                dMin = tDemarr(j)
+                            End If
+                            total = total + restes(k)
+                        End If
+                    Next j
+                    ' Simulation jour par jour depuis le premier démarrage
+                    d = dMin
+                    garde = 0
+                    Do
+                        ' Tâches actives ce jour (démarrées, reste à faire)
+                        k = 0
+                        For j = 1 To nbT
+                            If restes(j) > EPS_TRAVAIL And tDemarr(idx(j)) <= d Then k = k + 1
+                        Next j
+                        If k > 0 Then
+                            If JourDispo(p, d) Then
+                                ' Chaque tâche active consomme 1/k journée
+                                For j = 1 To nbT
+                                    If restes(j) > EPS_TRAVAIL And tDemarr(idx(j)) <= d Then
+                                        restes(j) = restes(j) - 1# / k
+                                        If restes(j) <= EPS_TRAVAIL Then
+                                            restes(j) = 0
+                                            tFin(idx(j)) = d    ' fin le jour du dernier travail
+                                        End If
+                                    End If
+                                Next j
+                            End If
+                        End If
+                        ' Terminé quand plus aucun reste à faire
+                        fini = True
+                        For j = 1 To nbT
+                            If restes(j) > EPS_TRAVAIL Then fini = False
+                        Next j
+                        If fini Then Exit Do
+                        d = d + 1     ' + 1 = + 1 jour entier (voir "ASTUCE VBA")
+                        ' Garde-fou : si la simulation dérape (absences très
+                        ' longues...), on s'arrête et les fins individuelles
+                        ' (calculées sans chevauchement) restent en place
+                        garde = garde + 1
+                        If garde > total * 3 + 1100 Then Exit Do
+                    Loop
+                End If
+            Else
+                On Error GoTo 0
+            End If
+        End If
+    Next i
+End Sub
+
 Public Sub RecalculerSaisie()
     Dim lo As ListObject, r As Long, num As Long
     Dim prenom As String, etat As String
     Dim duree As Long, retard As Long
-    Dim deb As Date, finTh As Date, finCalc As Date, av As Double
-    Dim reste As Double, incoherent As Boolean
+    Dim deb As Date, finTh As Date, av As Double
+    Dim reste As Double, demarr As Date, incoherent As Boolean
     Dim v As Variant, finPrec As Variant
-    Dim chaines As New Collection
     Dim ligne As Range
+
+    ' Tableaux de travail : une entrée par ligne du tableau. Le recalcul
+    ' se fait en 3 passes : (1) débuts et projections individuelles,
+    ' (2) partage de capacité entre tâches chevauchantes, (3) écriture.
+    Dim n As Long
+    Dim tPrenom() As String, tDeb() As Date, tEtat() As String
+    Dim tAv() As Double, tDuree() As Long, tFinTh() As Date
+    Dim tReste() As Double, tDemarr() As Date, tFin() As Date, tSimul() As Boolean
 
     ' Lignes saisies juste sous le tableau : intégrées d'abord au tableau
     ' pour être prises en compte par le recalcul
@@ -593,10 +773,18 @@ Public Sub RecalculerSaisie()
     Set lo = TableSaisie()
     If lo Is Nothing Then Exit Sub
     If lo.DataBodyRange Is Nothing Then Exit Sub
+    n = lo.DataBodyRange.Rows.Count
+    ReDim tPrenom(1 To n): ReDim tDeb(1 To n): ReDim tEtat(1 To n)
+    ReDim tAv(1 To n): ReDim tDuree(1 To n): ReDim tFinTh(1 To n)
+    ReDim tReste(1 To n): ReDim tDemarr(1 To n): ReDim tFin(1 To n): ReDim tSimul(1 To n)
 
     InitCouleurs
     Application.ScreenUpdating = False
-    For r = 1 To lo.DataBodyRange.Rows.Count
+
+    ' ---- PAS 1 : débuts, restes à faire et projections individuelles
+    ' (à 100 % chacune, comme si la tâche était seule)
+    Dim finsPrec As New Collection   ' dernière fin projetée par personne
+    For r = 1 To n
         ' Remise à zéro du style de la ligne avant recolorage : un état
         ' peut avoir changé depuis le dernier passage
         Set ligne = lo.DataBodyRange.Rows(r)
@@ -604,6 +792,7 @@ Public Sub RecalculerSaisie()
         ligne.Font.ColorIndex = xlColorIndexAutomatic
 
         prenom = Trim$(CStr(lo.DataBodyRange.Cells(r, 2).Value))
+        tPrenom(r) = prenom
         If Len(prenom) > 0 Then
 
             ' Numéro automatique si la cellule est vide
@@ -624,25 +813,6 @@ Public Sub RecalculerSaisie()
             If av < 0 Then av = 0
             If av > 100 Then av = 100
 
-            ' Date de début : saisie, ou enchaînement automatique
-            v = lo.DataBodyRange.Cells(r, 6).Value
-            If Not IsEmpty(v) And IsDate(v) Then
-                ' Heure éventuelle ignorée : la tâche démarre au jour entier
-                deb = Int(CDate(v))
-            Else
-                finPrec = Empty
-                On Error Resume Next
-                finPrec = chaines(prenom)
-                On Error GoTo 0
-                If IsDate(finPrec) And Not IsEmpty(finPrec) Then
-                    ' CDate(finPrec) + 1 : le jour suivant la fin de la
-                    ' tâche précédente (+ 1 = + 1 jour entier)
-                    deb = ProchainJourDispo(prenom, CDate(finPrec) + 1)
-                Else
-                    deb = ProchainJourDispo(prenom, Date)
-                End If
-            End If
-
             ' État automatique si la cellule est vide
             etat = Trim$(CStr(lo.DataBodyRange.Cells(r, 10).Value))
             If Len(etat) = 0 Then
@@ -655,22 +825,47 @@ Public Sub RecalculerSaisie()
                 End If
                 lo.DataBodyRange.Cells(r, 10).Value = etat
             End If
+            tDuree(r) = duree
+            tAv(r) = av
+            tEtat(r) = etat
+
+            ' Date de début : saisie, ou enchaînement automatique sur la
+            ' fin projetée de la tâche précédente de la même personne
+            v = lo.DataBodyRange.Cells(r, 6).Value
+            If Not IsEmpty(v) And IsDate(v) Then
+                ' Heure éventuelle ignorée : la tâche démarre au jour entier
+                deb = Int(CDate(v))
+            Else
+                finPrec = Empty
+                On Error Resume Next
+                finPrec = finsPrec(prenom)
+                On Error GoTo 0
+                If IsDate(finPrec) And Not IsEmpty(finPrec) Then
+                    ' CDate(finPrec) + 1 : le jour suivant la fin de la
+                    ' tâche précédente (+ 1 = + 1 jour entier)
+                    deb = ProchainJourDispo(prenom, CDate(finPrec) + 1)
+                Else
+                    deb = ProchainJourDispo(prenom, Date)
+                End If
+            End If
+            tDeb(r) = deb
 
             ' Fin théorique = le planning d'origine : début + durée
-            ' en jours disponibles (voir FinTache)
+            ' en jours disponibles, à 100 % (voir FinTache)
             finTh = FinTache(prenom, deb, duree)
+            tFinTh(r) = finTh
 
-            ' Fin calculée = la projection tenant compte d'aujourd'hui et
-            ' de l'avancement :
-            '   - tâche terminée, ou pas commencée et pas encore due :
-            '     la fin théorique reste la référence ;
-            '   - tâche en cours : reste à faire = durée x (100 - av) %,
-            '     arrondi au jour entier supérieur (une journée entamée
-            '     compte pour un jour de travail) ;
-            '   - tâche non commencée dont le début est dépassé : on
-            '     projette comme si elle démarrait aujourd'hui.
-            If StrComp(etat, ETAT_T, vbTextCompare) = 0 Or (av <= 0 And deb >= Date) Then
-                finCalc = finTh
+            ' Reste à faire et démarrage de la projection :
+            '   - tâche terminée, ou durée nulle : la fin théorique suffit ;
+            '   - tâche en cours : reste = durée x (100 - av) %, arrondi au
+            '     jour entier supérieur (une journée entamée compte) ;
+            '   - tâche non commencée dont le début est dépassé : durée
+            '     complète depuis aujourd'hui ;
+            '   - tâche pas encore due : durée complète depuis son début.
+            If StrComp(etat, ETAT_T, vbTextCompare) = 0 Or duree <= 0 Then
+                tFin(r) = finTh
+                tReste(r) = 0
+                tSimul(r) = False
             Else
                 If av <= 0 Then
                     reste = duree
@@ -680,22 +875,46 @@ Public Sub RecalculerSaisie()
                 End If
                 ' Le reste à faire démarre au plus tôt aujourd'hui
                 ' (IIf garde le début prévu s'il est encore dans le futur)
-                finCalc = FinTache(prenom, IIf(deb > Date, deb, Date), CLng(reste))
+                demarr = IIf(deb > Date, deb, Date)
+                tReste(r) = reste
+                tDemarr(r) = demarr
+                tSimul(r) = True
+                ' Projection individuelle, utilisée si la tâche ne
+                ' chevauche aucune autre (et comme secours)
+                tFin(r) = FinTache(prenom, demarr, CLng(reste))
             End If
-            lo.DataBodyRange.Cells(r, 7).Value = deb
-            lo.DataBodyRange.Cells(r, 8).Value = finCalc
 
+            ' Chaînage : la tâche suivante de la personne part après
+            ' cette fin projetée
             On Error Resume Next
-            chaines.Remove prenom
+            finsPrec.Remove prenom
             On Error GoTo 0
-            chaines.Add finCalc, prenom
+            finsPrec.Add tFin(r), prenom
+        End If
+    Next r
+
+    ' ---- PAS 2 : partage de capacité entre tâches chevauchantes
+    ' (2 tâches simultanées = 50 % chacune, donc 2 fois plus longtemps)
+    Call PartagerCapacite(n, tPrenom, tSimul, tDemarr, tReste, tFin)
+
+    ' ---- PAS 3 : écriture des résultats, retard et mise en évidence
+    For r = 1 To n
+        If Len(tPrenom(r)) > 0 Then
+            prenom = tPrenom(r)
+            etat = tEtat(r)
+            av = tAv(r)
+            deb = tDeb(r)
+            finTh = tFinTh(r)
+            Set ligne = lo.DataBodyRange.Rows(r)
+
+            lo.DataBodyRange.Cells(r, 7).Value = deb
+            lo.DataBodyRange.Cells(r, 8).Value = tFin(r)
 
             ' Retard = écart en jours ouvrés (hors week-ends et fériés)
-            ' entre la fin calculée et la fin théorique, sans tenir compte
-            ' de l'avancement. Nul si la projection est en avance sur le
-            ' planning d'origine.
-            If finCalc > finTh Then
-                retard = JoursOuvresEntre(finTh + 1, finCalc)
+            ' entre la fin calculée et la fin théorique. Le ralentissement
+            ' dû au partage de capacité y apparaît naturellement.
+            If tFin(r) > finTh Then
+                retard = JoursOuvresEntre(finTh + 1, tFin(r))
             Else
                 retard = 0
             End If
@@ -807,13 +1026,24 @@ Public Sub MajCharge()
             charge = ChargeSemaine(p, lundi, vendredi)
             totCharge(w) = totCharge(w) + charge
             totDispo(w) = totDispo(w) + dispo
-            If charge > 0 Then
-                s.Cells(r, 2 + w).Value = charge
-                s.Cells(r, 2 + w).NumberFormat = "0.0"
+            ' Affichage : trigrammes des projets traités cette semaine
+            ' (3 premières lettres du nom du projet, un trigramme par
+            ' ligne si plusieurs projets se partagent la semaine). La
+            ' couleur reste le code de charge, calculée comme avant.
+            If dispo > 0 Then
+                txt = TrigrammesSemaine(p, lundi, vendredi)
+                If Len(txt) > 0 Then
+                    s.Cells(r, 2 + w).Value = txt
+                    ' WrapText : autorise le retour à la ligne dans la case
+                    s.Cells(r, 2 + w).WrapText = True
+                End If
             End If
             s.Cells(r, 2 + w).HorizontalAlignment = xlCenter
+            s.Cells(r, 2 + w).VerticalAlignment = xlCenter
             s.Cells(r, 2 + w).Interior.Color = CoulCharge(charge, dispo, seuilBas, seuilHaut)
         Next w
+        ' Hauteur de ligne ajustée aux cases à plusieurs trigrammes
+        s.Rows(r).AutoFit
         r = r + 1
     Next i
 
@@ -907,6 +1137,7 @@ Public Sub MajCharge()
     AjouterLegende s, rLeg + 6, coulFormation, "Formation (grille des absences)"
     AjouterLegende s, rLeg + 7, RGB(255, 255, 255), "Blanc : aucune tâche planifiée"
     AjouterLegende s, rLeg + 8, coulIndispo, "Gris : aucun jour disponible (férié, absence)"
+    AjouterLegende s, rLeg + 9, RGB(255, 255, 255), "Cases des semaines : trigrammes des projets traités (3 premières lettres, un par ligne)"
 
     ' Largeurs de colonnes
     s.Columns(1).ColumnWidth = 22
@@ -937,6 +1168,7 @@ Public Sub MajResume()
     Dim a As Date, b As Date, dur As Double, av As Double
     Dim nTot As Long, nNCt As Long, nECt As Long, nTt As Long, nRet As Long
     Dim nP As Long, retP As Long, chP As Double
+    Dim dejaP As Collection
     Dim sumD As Double, sumDA As Double
     Dim rD As Long, rF As Long
 
@@ -1022,21 +1254,23 @@ Public Sub MajResume()
                 sumDA = 0
                 nP = 0
                 retP = 0
+                Set dejaP = New Collection
                 For i = 1 To lo.DataBodyRange.Rows.Count
                     If StrComp(Trim$(CStr(lo.DataBodyRange.Cells(i, 3).Value)), CStr(prj), vbTextCompare) = 0 Then
                         nP = nP + 1
                         p = Trim$(CStr(lo.DataBodyRange.Cells(i, 2).Value))
-                        If IsDate(lo.DataBodyRange.Cells(i, 7).Value) And IsDate(lo.DataBodyRange.Cells(i, 8).Value) Then
-                            ' Bornes de tâche ramenées au jour entier (Int
-                            ' supprime l'heure), puis intersection avec la
-                            ' période affichée [debLundi;finGrille]
-                            deb = Int(CDate(lo.DataBodyRange.Cells(i, 7).Value))
-                            fin = Int(CDate(lo.DataBodyRange.Cells(i, 8).Value))
-                            a = MaxD(deb, debLundi)
-                            b = MinD(fin, finGrille)
-                            If a <= b Then
-                                chP = chP + JoursDispoEntre(p, a, b)
-                            End If
+                        ' Charge du binôme (personne, projet), comptée une
+                        ' seule fois par personne : chaque jour couvert ne
+                        ' compte qu'une fois même si plusieurs tâches de la
+                        ' personne se chevauchent (partage de capacité,
+                        ' 100 % maximum par personne)
+                        On Error Resume Next
+                        dejaP.Add p, p
+                        If Err.Number = 0 Then
+                            On Error GoTo 0
+                            chP = chP + ChargeSemaine(p, debLundi, finGrille, prj)
+                        Else
+                            On Error GoTo 0
                         End If
                         v = lo.DataBodyRange.Cells(i, 5).Value
                         If Not IsEmpty(v) And IsNumeric(v) Then dur = CDbl(v) Else dur = 0
