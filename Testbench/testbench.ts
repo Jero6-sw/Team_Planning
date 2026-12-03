@@ -136,8 +136,8 @@ function calendrier(sc) {
 // ---------------------------------------------------------------------------
 // 2bis. COUCHE CHARGE : miroir de ChargeSemaine / JoursAbsence /
 //    NormaliserType / EstTypeAbsence, et du Résumé PAR PERSONNE
-//    (Horizon + AutoDebutGrille : début = plus ancien entre aujourd'hui
-//    et les débuts des tâches, ramené au lundi ; 26 semaines par défaut).
+//    (Horizon + AutoDebutGrille : début = lundi de la semaine en
+//    cours ; 26 semaines par défaut).
 // ---------------------------------------------------------------------------
 function normaliserType(t) {
   // Miroir de NormaliserType : minuscules, sans accents.
@@ -224,17 +224,14 @@ function chargesParSemaine(cal, res, prenom, debLundi, nbSem) {
 
 function resumerEquipe(sc) {
   // Miroir du bloc PAR PERSONNE du Résumé : horizon automatique (M2
-  // vide = plus ancien entre aujourd'hui et les débuts, retour au
-  // lundi), puis charge et disponibilité cumulées sur les semaines.
+  // vide = lundi de la semaine en cours), charge pleine plage et
+  // disponibilité cumulée sur les semaines.
   var res = recalculer(sc);
   var cal = calendrier(sc);
   var auj = numeroJour(sc.aujourdhui);
-  var dt = auj;
-  for (var i = 0; i < res.length; i = i + 1) {
-    var d0 = numeroJour(res[i].debut);
-    if (d0 < dt) { dt = d0; }
-  }
-  var debLundi = dt - ((jourSemaine(dt) + 6) % 7);   // retour au lundi
+  // M2 vide : début auto = lundi de la SEMAINE EN COURS (miroir de
+  // AutoDebutGrille) ; les tâches antérieures ne comptent plus.
+  var debLundi = auj - ((jourSemaine(auj) + 6) % 7);   // retour au lundi
   var nbSem = sc.nbSemaines || 26;                   // M3 par défaut
   var membres = sc.membres || [];
   var personnes = [];
@@ -566,11 +563,12 @@ var SCENARIOS = [
 
 // S8 : les 6 tâches d'exemple de ConstruireClasseur, avec l'équipe et les
 // absences d'exemple. Valide la couche charge du Résumé PAR PERSONNE :
-// chaque membre ayant des tâches doit montrer une charge non nulle (bug
-// rapporté : "charges planifiées et taux de charge à 0").
+// chaque membre doit montrer la charge attendue comptée depuis le lundi
+// de la semaine en cours (bug rapporté : "charges planifiées et taux de
+// charge à 0" pour l'appel SANS filtre projet, corrigé par IsMissing).
 var SCENARIO_RESUME = {
   nom: "S8",
-  description: "Resume PAR PERSONNE sur les donnees d'exemple : charges non nulles, taux entre 0 et 1, charge jamais superieure a la disponibilite",
+  description: "Resume PAR PERSONNE sur les donnees d'exemple : charges attendues depuis la semaine en cours, taux entre 0 et 1, charge jamais superieure a la disponibilite",
   aujourdhui: "2026-12-03",
   feries: ["2026-11-11", "2026-12-25", "2027-01-01"],
   absences: [
@@ -595,23 +593,22 @@ var SCENARIO_RESUME = {
 };
 
 // Charges attendues, vérifiées à la main (aujourd'hui = jeudi 3 déc 2026,
-// horizon auto = lundi 26 octobre 2026, 26 semaines) :
-//   Alice : T1 = 9 nov -> 7 déc (reste 3 j depuis aujourd'hui, seule le
-//           3-4-7 déc, T2 chaînée démarre le 8), T2 = 8 -> 17 déc. Tous les
-//           jours disponibles du 9 nov au 17 déc sont couverts :
-//           nov 9,10,12,13 + 16-20 + 23-27 (25 nov OUVRÉ, férié = 11 nov)
-//           + 30 + déc 1-4 + 7-11 + 14-17 = 28 jours.
-//   Bruno : T3 = 11 nov -> 4 déc (reste 2 j : 3-4 déc). Couverture du
-//           12 nov au 4 déc, hors formation des 16-17 nov :
-//           12,13 + 18,19,20 + 23-27 + 30 + 1-4 = 15 jours.
+// horizon auto = lundi 30 novembre 2026 = semaine EN COURS, 26 semaines ;
+// les tâches antérieures à la semaine en cours ne comptent plus) :
+//   Alice : T1 = 9 nov -> 7 déc, T2 = 8 -> 17 déc. Couverture du 30 nov
+//           au 17 déc : nov 30 + déc 1-4 (5 j) + déc 7-11 (5 j)
+//           + déc 14-17 (4 j) = 14 jours.
+//   Bruno : T3 = 11 nov -> 4 déc. Couverture du 30 nov au 4 déc :
+//           nov 30 + déc 1-4 = 5 jours.
 //   Chloé : T4 = 3 -> 10 déc (6 j), T6 chaînée = 11 -> 16 déc (reste 4 j).
 //           Couverture du 3 au 16 déc : 3,4,7,8,9,10,11,14,15,16 = 10 jours.
-//   David : T5 terminée = 26 -> 27 oct : 2 jours.
+//   David : T5 terminée = 26 -> 27 oct, antérieure à la semaine en
+//           cours : 0 jour.
 var CHARGES_ATTENDUES = {
-  Alice: 28,
-  Bruno: 15,
+  Alice: 14,
+  Bruno: 5,
   "Chloé": 10,
-  David: 2
+  David: 0
 };
 
 // S9 : types d'absence écrits librement ("Congés", "congé payé") : la
@@ -738,7 +735,7 @@ function principal() {
   for (var m = 0; m < som.personnes.length; m = m + 1) {
     var pers = som.personnes[m];
     var attendu = CHARGES_ATTENDUES[pers.prenom];
-    var ok8 = pers.charge > 0 && pers.dispo > 0 && pers.taux > 0 && pers.taux <= 1
+    var ok8 = pers.dispo > 0 && pers.taux >= 0 && pers.taux <= 1
               && pers.charge <= pers.dispo && pers.charge === attendu;
     if (!ok8) { s8ok = false; echecs = echecs + 1; }
     console.log("  " + (ok8 ? "OK   " : "ECHEC") + " " + pers.prenom

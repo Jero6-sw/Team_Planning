@@ -66,10 +66,10 @@ Le banc exécute les 11 scénarios, affiche pour chaque tâche le début calcul�
 | `joursOuvresEntre` | `JoursOuvresEntre` |
 | `recalculer` (passes 1 à 3) | `RecalculerSaisie` |
 | boucle jour par jour du PAS 2 | `PartagerCapacite` |
-| `chargeSemaine` | `ChargeSemaine` (un jour couvert compte une seule fois, filtre projet optionnel) |
+| `chargeSemaine` | `ChargeSemaine` (un jour couvert compte une seule fois, filtre projet optionnel géré par `IsMissing` : sans filtre, tous les projets comptent) |
 | `joursAbsence` | `JoursAbsence` (jours du type demandé, hors week-ends et fériés) |
 | `normaliserType` / `estTypeAbsence` | `NormaliserType` / `EstTypeAbsence` (type reconnu sans casse ni accents) |
-| `resumerEquipe` | bloc PAR PERSONNE de `MajResume` + `Horizon` / `AutoDebutGrille` (M2 vide) |
+| `resumerEquipe` | bloc PAR PERSONNE de `MajResume` + `Horizon` / `AutoDebutGrille` (M2 vide = lundi de la semaine en cours) |
 | `chargesParSemaine` | `ChargesParSemaine` (charges par semaine en une passe pleine plage) |
 | `diagnostiquer` | scan de diagnostic de `MajResume` (charges nulles : dates, horizon, prénoms inconnus, disponibilité) |
 | `EPS_TRAVAIL` | `EPS_TRAVAIL` |
