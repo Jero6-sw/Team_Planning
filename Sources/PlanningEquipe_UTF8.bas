@@ -653,21 +653,30 @@ Private Function EstLigneVide(s As Worksheet, r As Long, col1 As Long, nb As Lon
 End Function
 
 Private Sub PartagerCapacite(n As Long, tPrenom() As String, tSimul() As Boolean, _
-                             tDemarr() As Date, tReste() As Double, tFin() As Date)
-    ' PARTAGE DE LA CAPACITÉ : 100 % MAXIMUM PAR PERSONNE
+                             tChaine() As Boolean, tDeb() As Date, tDemarr() As Date, _
+                             tReste() As Double, tFin() As Date)
+    ' PARTAGE DE LA CAPACITÉ ET CHAÎNAGE : 100 % MAXIMUM PAR PERSONNE
     ' Quand plusieurs tâches d'une même personne se chevauchent, elles se
     ' partagent ses jours disponibles à parts égales : 2 tâches simultanées
     ' avancent à 50 % chacune (donc durent 2 fois plus longtemps), 3 tâches
     ' à 33 % chacune, etc. Une tâche isolée avance à 100 %.
-    ' Principe : une simulation jour par jour. Chaque jour disponible de la
-    ' personne, chaque tâche démarrée et non terminée consomme 1/k journée,
-    ' k étant le nombre de tâches actives ce jour-là. La fin calculée d'une
-    ' tâche est le jour où son reste à faire atteint zéro.
+    ' Chaînage : une tâche sans date de début (tChaine) démarre le premier
+    ' jour disponible après la fin calculée de la tâche précédente de la
+    ' même personne (ordre du tableau). Cette fin est la fin REELLE, après
+    ' partage de capacité : si la précédente a été ralentie parce qu'elle
+    ' était menée en parallèle d'autres tâches, la suivante est décalée
+    ' d'autant.
+    ' Principe : une simulation jour par jour, à partir d'aujourd'hui (le
+    ' travail restant ne peut pas être fait dans le passé). Chaque jour
+    ' disponible de la personne, chaque tâche démarrée et non terminée
+    ' consomme 1/k journée, k étant le nombre de tâches actives ce jour-là.
+    ' La fin calculée d'une tâche est le jour où son reste à faire atteint
+    ' zéro ; ce jour-là, la tâche chaînée suivante reçoit son début.
     Dim dejaVues As New Collection      ' personnes déjà simulées
-    Dim idx() As Long, restes() As Double
+    Dim idx() As Long, restes() As Double, demarrS() As Date
     Dim i As Long, j As Long, k As Long, nbT As Long
     Dim p As String
-    Dim d As Date, dMin As Date, total As Double, garde As Long
+    Dim d As Date, total As Double, garde As Long
     Dim fini As Boolean
 
     For i = 1 To n
@@ -678,51 +687,86 @@ Private Sub PartagerCapacite(n As Long, tPrenom() As String, tSimul() As Boolean
             dejaVues.Add p, p
             If Err.Number = 0 Then
                 On Error GoTo 0
-                ' Rassembler les tâches à simuler de cette personne
+                ' Rassembler TOUTES les tâches de la personne, dans l'ordre
+                ' du tableau : les tâches terminées ne travaillent plus mais
+                ' servent de point de départ au chaînage
                 nbT = 0
                 For j = 1 To n
-                    If tSimul(j) And StrComp(tPrenom(j), p, vbTextCompare) = 0 Then nbT = nbT + 1
+                    If StrComp(tPrenom(j), p, vbTextCompare) = 0 Then nbT = nbT + 1
                 Next j
                 If nbT > 0 Then
                     ReDim idx(1 To nbT)
                     ReDim restes(1 To nbT)
+                    ReDim demarrS(1 To nbT)
                     k = 0
-                    dMin = 0
                     total = 0
                     For j = 1 To n
-                        If tSimul(j) And StrComp(tPrenom(j), p, vbTextCompare) = 0 Then
+                        If StrComp(tPrenom(j), p, vbTextCompare) = 0 Then
                             k = k + 1
                             idx(k) = j
-                            restes(k) = tReste(j)
-                            ' Premier démarrage rencontré, puis minimum
-                            ' (dMin = 0, soit le 30/12/1899 en VBA : avant
-                            ' toute date réelle, voir "ASTUCE VBA")
-                            If k = 1 Then
-                                dMin = tDemarr(j)
-                            ElseIf tDemarr(j) < dMin Then
-                                dMin = tDemarr(j)
+                            demarrS(k) = 0       ' 0 = pas encore démarrée
+                            If tSimul(j) Then
+                                restes(k) = tReste(j)
+                                total = total + tReste(j)
+                                If Not tChaine(j) Then
+                                    ' Début saisi : la tâche démarre à cette date
+                                    demarrS(k) = tDemarr(j)
+                                ElseIf k = 1 Then
+                                    ' Première tâche de la personne sans
+                                    ' début : au plus tôt aujourd'hui
+                                    demarrS(k) = ProchainJourDispo(p, Date)
+                                    tDeb(j) = demarrS(k)
+                                ElseIf Not tSimul(idx(k - 1)) Then
+                                    ' La tâche précédente est terminée, sa
+                                    ' fin est déjà connue : la chaîne démarre
+                                    ' juste après
+                                    demarrS(k) = ProchainJourDispo(p, tFin(idx(k - 1)) + 1)
+                                    tDeb(j) = demarrS(k)
+                                End If
+                                ' Sinon (précédente à simuler) : le début de
+                                ' cette tâche sera fixé le jour où la
+                                ' précédente se terminera (voir plus bas)
+                            Else
+                                restes(k) = 0    ' tâche terminée
                             End If
-                            total = total + restes(k)
                         End If
                     Next j
-                    ' Simulation jour par jour depuis le premier démarrage
-                    d = dMin
+                    ' Simulation jour par jour, à partir d'aujourd'hui (le
+                    ' travail restant ne peut pas être fait dans le passé)
+                    d = Date
                     garde = 0
                     Do
                         ' Tâches actives ce jour (démarrées, reste à faire)
                         k = 0
                         For j = 1 To nbT
-                            If restes(j) > EPS_TRAVAIL And tDemarr(idx(j)) <= d Then k = k + 1
+                            If restes(j) > EPS_TRAVAIL Then
+                                If demarrS(j) > 0 And demarrS(j) <= d Then k = k + 1
+                            End If
                         Next j
                         If k > 0 Then
                             If JourDispo(p, d) Then
                                 ' Chaque tâche active consomme 1/k journée
                                 For j = 1 To nbT
-                                    If restes(j) > EPS_TRAVAIL And tDemarr(idx(j)) <= d Then
-                                        restes(j) = restes(j) - 1# / k
-                                        If restes(j) <= EPS_TRAVAIL Then
-                                            restes(j) = 0
-                                            tFin(idx(j)) = d    ' fin le jour du dernier travail
+                                    If restes(j) > EPS_TRAVAIL Then
+                                        If demarrS(j) > 0 And demarrS(j) <= d Then
+                                            restes(j) = restes(j) - 1# / k
+                                            If restes(j) <= EPS_TRAVAIL Then
+                                                restes(j) = 0
+                                                tFin(idx(j)) = d    ' fin le jour du dernier travail
+                                                ' Chaînage : la tâche suivante de la
+                                                ' personne (celle sans début saisi)
+                                                ' démarre le premier jour disponible
+                                                ' après cette fin calculée, décalée
+                                                ' par le partage de capacité
+                                                If j < nbT Then
+                                                    If tSimul(idx(j + 1)) Then
+                                                        If tChaine(idx(j + 1)) And demarrS(j + 1) = 0 Then
+                                                            demarrS(j + 1) = ProchainJourDispo(p, d + 1)
+                                                            tDeb(idx(j + 1)) = demarrS(j + 1)
+                                                        End If
+                                                    End If
+                                                End If
+                                            End If
                                         End If
                                     End If
                                 Next j
@@ -741,6 +785,15 @@ Private Sub PartagerCapacite(n As Long, tPrenom() As String, tSimul() As Boolean
                         garde = garde + 1
                         If garde > total * 3 + 1100 Then Exit Do
                     Loop
+                    ' Sécurité : une tâche chaînée jamais démarrée (garde-fou
+                    ' déclenché) repart d'aujourd'hui pour rester affichable
+                    For j = 1 To nbT
+                        If tSimul(idx(j)) Then
+                            If tChaine(idx(j)) And tDeb(idx(j)) = 0 Then
+                                tDeb(idx(j)) = ProchainJourDispo(p, Date)
+                            End If
+                        End If
+                    Next j
                 End If
             Else
                 On Error GoTo 0
@@ -760,11 +813,13 @@ Public Sub RecalculerSaisie()
 
     ' Tableaux de travail : une entrée par ligne du tableau. Le recalcul
     ' se fait en 3 passes : (1) débuts et projections individuelles,
-    ' (2) partage de capacité entre tâches chevauchantes, (3) écriture.
+    ' (2) partage de capacité et chaînage des tâches sans début,
+    ' (3) écriture.
     Dim n As Long
     Dim tPrenom() As String, tDeb() As Date, tEtat() As String
     Dim tAv() As Double, tDuree() As Long, tFinTh() As Date
     Dim tReste() As Double, tDemarr() As Date, tFin() As Date, tSimul() As Boolean
+    Dim tChaine() As Boolean
 
     ' Lignes saisies juste sous le tableau : intégrées d'abord au tableau
     ' pour être prises en compte par le recalcul
@@ -776,7 +831,7 @@ Public Sub RecalculerSaisie()
     n = lo.DataBodyRange.Rows.Count
     ReDim tPrenom(1 To n): ReDim tDeb(1 To n): ReDim tEtat(1 To n)
     ReDim tAv(1 To n): ReDim tDuree(1 To n): ReDim tFinTh(1 To n)
-    ReDim tReste(1 To n): ReDim tDemarr(1 To n): ReDim tFin(1 To n): ReDim tSimul(1 To n)
+    ReDim tReste(1 To n): ReDim tDemarr(1 To n): ReDim tFin(1 To n): ReDim tSimul(1 To n): ReDim tChaine(1 To n)
 
     InitCouleurs
     Application.ScreenUpdating = False
@@ -829,30 +884,52 @@ Public Sub RecalculerSaisie()
             tAv(r) = av
             tEtat(r) = etat
 
-            ' Date de début : saisie, ou enchaînement automatique sur la
-            ' fin projetée de la tâche précédente de la même personne
+            ' Date de début : saisie, ou chaînage automatique. Pour une tâche
+            ' encore à faire, le chaînage (début = premier jour disponible
+            ' après la fin calculée de la tâche précédente de la même
+            ' personne) se fait dans PartagerCapacite, APRÈS le partage de
+            ' capacité : la fin de la précédente est décalée par les tâches
+            ' menées en parallèle, et c'est cette fin réelle qui repousse le
+            ' début de la suivante.
             v = lo.DataBodyRange.Cells(r, 6).Value
             If Not IsEmpty(v) And IsDate(v) Then
                 ' Heure éventuelle ignorée : la tâche démarre au jour entier
                 deb = Int(CDate(v))
+                tChaine(r) = False
             Else
-                finPrec = Empty
-                On Error Resume Next
-                finPrec = finsPrec(prenom)
-                On Error GoTo 0
-                If IsDate(finPrec) And Not IsEmpty(finPrec) Then
-                    ' CDate(finPrec) + 1 : le jour suivant la fin de la
-                    ' tâche précédente (+ 1 = + 1 jour entier)
-                    deb = ProchainJourDispo(prenom, CDate(finPrec) + 1)
+                tChaine(r) = True
+                If StrComp(etat, ETAT_T, vbTextCompare) = 0 Or duree <= 0 Then
+                    ' Tâche terminée (ou durée nulle) sans début : chaînage
+                    ' sur la fin projetée de la précédente, comme avant
+                    ' (rien à simuler, la fin théorique suffit)
+                    finPrec = Empty
+                    On Error Resume Next
+                    finPrec = finsPrec(prenom)
+                    On Error GoTo 0
+                    If IsDate(finPrec) And Not IsEmpty(finPrec) Then
+                        ' CDate(finPrec) + 1 : le jour suivant la fin de la
+                        ' tâche précédente (+ 1 = + 1 jour entier)
+                        deb = ProchainJourDispo(prenom, CDate(finPrec) + 1)
+                    Else
+                        deb = ProchainJourDispo(prenom, Date)
+                    End If
                 Else
-                    deb = ProchainJourDispo(prenom, Date)
+                    ' Tâche à faire sans début : début fixé par le chaînage
+                    ' de PartagerCapacite (0 en attendant)
+                    deb = 0
                 End If
             End If
             tDeb(r) = deb
 
             ' Fin théorique = le planning d'origine : début + durée
-            ' en jours disponibles, à 100 % (voir FinTache)
-            finTh = FinTache(prenom, deb, duree)
+            ' en jours disponibles, à 100 % (voir FinTache). Pour une tâche
+            ' chaînée à faire, elle sera recalculée au moment de l'écriture,
+            ' une fois le début effectif connu (pass 3).
+            If tChaine(r) And deb = 0 Then
+                finTh = FinTache(prenom, ProchainJourDispo(prenom, Date), duree)
+            Else
+                finTh = FinTache(prenom, deb, duree)
+            End If
             tFinTh(r) = finTh
 
             ' Reste à faire et démarrage de la projection :
@@ -884,8 +961,9 @@ Public Sub RecalculerSaisie()
                 tFin(r) = FinTache(prenom, demarr, CLng(reste))
             End If
 
-            ' Chaînage : la tâche suivante de la personne part après
-            ' cette fin projetée
+            ' Fin projetée de la personne pour la tâche suivante (sert au
+            ' chaînage des tâches terminées sans début ; les tâches à faire
+            ' sont chaînées par PartagerCapacite sur la fin réelle)
             On Error Resume Next
             finsPrec.Remove prenom
             On Error GoTo 0
@@ -893,9 +971,11 @@ Public Sub RecalculerSaisie()
         End If
     Next r
 
-    ' ---- PAS 2 : partage de capacité entre tâches chevauchantes
-    ' (2 tâches simultanées = 50 % chacune, donc 2 fois plus longtemps)
-    Call PartagerCapacite(n, tPrenom, tSimul, tDemarr, tReste, tFin)
+    ' ---- PAS 2 : partage de capacité entre tâches chevauchantes et
+    ' chaînage des tâches sans début (2 tâches simultanées = 50 % chacune ;
+    ' une tâche enchaînée démarre après la fin calculée de la précédente,
+    ' partage de capacité compris)
+    Call PartagerCapacite(n, tPrenom, tSimul, tChaine, tDeb, tDemarr, tReste, tFin)
 
     ' ---- PAS 3 : écriture des résultats, retard et mise en évidence
     For r = 1 To n
@@ -905,6 +985,13 @@ Public Sub RecalculerSaisie()
             av = tAv(r)
             deb = tDeb(r)
             finTh = tFinTh(r)
+            ' Tâche chaînée : la fin théorique se recalcule à partir du
+            ' début effectif, connu seulement maintenant (le chaînage s'est
+            ' fait après le partage de capacité)
+            If tChaine(r) And deb > 0 Then
+                finTh = FinTache(prenom, deb, tDuree(r))
+                tFinTh(r) = finTh
+            End If
             Set ligne = lo.DataBodyRange.Rows(r)
 
             lo.DataBodyRange.Cells(r, 7).Value = deb
