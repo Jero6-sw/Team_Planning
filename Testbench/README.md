@@ -1,6 +1,6 @@
 # Testbench du moteur de calcul
 
-Banc de test TypeScript, **miroir du module VBA** [`M_PlanningEquipe`](../Sources/PlanningEquie_UTF8.bas) (fichier à importer : [`Sources/PlanningEquie.bas`](../Sources/PlanningEquie.bas)). Il reproduit les 3 passes de `RecalculerSaisie` et la simulation jour par jour de `PartagerCapacite`, pour valider les règles de calcul **hors Excel**, en ligne de commande.
+Banc de test TypeScript, **miroir du module VBA** [`M_PlanningEquipe`](../Sources/PlanningEquipe_UTF8.bas) (fichier à importer : [`Sources/PlanningEquipe.bas`](../Sources/PlanningEquipe.bas)). Il reproduit les 3 passes de `RecalculerSaisie`, la simulation jour par jour de `PartagerCapacite`, et la couche charge du Résumé (`ChargeSemaine`, `JoursAbsence`), pour valider les règles de calcul **hors Excel**, en ligne de commande.
 
 ## Lancer la simulation
 
@@ -17,7 +17,7 @@ node --experimental-strip-types Testbench/testbench.ts
 deno run Testbench/testbench.ts
 ```
 
-Le banc exécute les 7 scénarios, affiche pour chaque tâche le début calculé, la fin calculée et le retard, et les compare aux **résultats attendus** intégrés dans le fichier (vérifiés à la main).
+Le banc exécute les 9 scénarios, affiche pour chaque tâche le début calculé, la fin calculée et le retard, les compare aux **résultats attendus** intégrés dans le fichier (vérifiés à la main), puis valide la couche charge (S8) et les types d'absence (S9).
 
 - code de sortie **0** : tous les scénarios sont conformes ;
 - code de sortie **1** : au moins un écart (`EN ECART`), pratique pour une intégration continue.
@@ -26,9 +26,9 @@ Le banc exécute les 7 scénarios, affiche pour chaque tâche le début calculé
 
 - `testbench.ts` : le fichier unique du banc, en 5 sections :
   1. **utilitaires de dates** : un jour = un nombre entier, comme un Double VBA ;
-  2. **moteur de simulation** : miroir de `RecalculerSaisie` (passes 1 à 3) ;
-  3. **stimuli** : les scénarios d'entrée ;
-  4. **résultats attendus** : débuts, fins et retards validés à la main ;
+  2. **calendrier + moteur de simulation** : miroir de `EstFerie`/`EstAbsent`/`JourDispo` et de `RecalculerSaisie` (passes 1 à 3) ;
+  3. **couche charge** : miroir de `ChargeSemaine`, `JoursAbsence`, `NormaliserType`/`EstTypeAbsence` et du Résumé PAR PERSONNE (horizon automatique inclus) ;
+  4. **stimuli** : les scénarios d'entrée ;
   5. **exécution** : comparaison moteur / attendu, code de sortie.
 
 ## Ce que testent les scénarios
@@ -42,6 +42,8 @@ Le banc exécute les 7 scénarios, affiche pour chaque tâche le début calculé
 | S5 | Absences (congés) : jours non travaillés, y compris pour le calcul du début chaîné |
 | S6 | Avancement 50 % + partage : reste à faire partagé, puis la tâche repasse à 100 % pour finir |
 | S7 | Deux tâches terminées, la seconde sans début : chaînage sur la fin théorique de la première |
+| S8 | **Résumé PAR PERSONNE** sur les données d'exemple de `ConstruireClasseur` : charges non nulles et exactes (28 / 15 / 10 / 2 j), taux entre 0 et 100 %, charge jamais supérieure à la disponibilité (100 % max par personne) |
+| S9 | **Types d'absence tolérants** : "Congés", "congé payé" et "Formation" reconnus quelle que soit la casse ou les accents ; `EstAbsent` ignore le type (tout type d'absence rend le jour indisponible) |
 
 `aujourdhui` est figé au jeudi 3 décembre 2026 dans tous les scénarios : les résultats attendus sont reproductibles quel que soit le jour de lancement.
 
@@ -55,17 +57,22 @@ Le banc exécute les 7 scénarios, affiche pour chaque tâche le début calculé
 
 | TypeScript (testbench) | VBA (`M_PlanningEquipe`) |
 |---|---|
+| `calendrier` (fabrique) | `EstFerie` + `EstAbsent` + `JourDispo` + `ProchainJourDispo` + `FinTache` + `JoursOuvresEntre` |
 | `jourDispo` | `JourDispo` (lundi-vendredi, hors fériés, hors absences) |
 | `prochainJourDispo` | `ProchainJourDispo` |
 | `finTache` | `FinTache` |
 | `joursOuvresEntre` | `JoursOuvresEntre` |
 | `recalculer` (passes 1 à 3) | `RecalculerSaisie` |
 | boucle jour par jour du PAS 2 | `PartagerCapacite` |
+| `chargeSemaine` | `ChargeSemaine` (un jour couvert compte une seule fois, filtre projet optionnel) |
+| `joursAbsence` | `JoursAbsence` (jours du type demandé, hors week-ends et fériés) |
+| `normaliserType` / `estTypeAbsence` | `NormaliserType` / `EstTypeAbsence` (type reconnu sans casse ni accents) |
+| `resumerEquipe` | bloc PAR PERSONNE de `MajResume` + `Horizon` / `AutoDebutGrille` (M2 vide) |
 | `EPS_TRAVAIL` | `EPS_TRAVAIL` |
 
 ## Différences assumées avec Excel
 
 - **Jours fériés** : donnés par une liste explicite par scénario ; le module VBA les lit dans la feuille Jours Fériés (calculés par l'algorithme de Pâques via `AjouterFeriesAnnee`).
-- **Capacité hebdomadaire** (colonne B de la feuille Équipe) : elle sert uniquement à la grille Charge ; le calcul des fins de tâches ne l'utilise pas, le testbench non plus.
+- **Capacité hebdomadaire** (colonne B de la feuille Équipe) : le calcul des fins de tâches ne l'utilise pas ; seuls les scénarios à membres (S8) s'en servent, comme le Résumé et la grille Charge, pour plafonner la disponibilité.
 - **État automatique** : le VBA déduit l'état d'une cellule vide d'après l'avancement ; les scénarios donnent l'état explicitement.
-- La mise en forme (couleurs, légendes) n'est pas testée : ce n'est pas du calcul.
+- **Numérotation, mise en forme (couleurs, légendes, diagnostic)** : pas testés, ce n'est pas du calcul.
