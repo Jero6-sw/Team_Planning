@@ -2,6 +2,7 @@ name: build-assets
 # Regeneration automatique : module VBA ANSI (Windows-1252, CRLF) et guide ODT,
 # reconstruits a chaque modification des sources surveillees ci-dessous.
 # Declenchable aussi manuellement : onglet Actions > build-assets > Run workflow.
+# Relance 2026-12-03 : le run precedent a ete rejete car un commit a ete pousse en parallele.
 on:
   push:
     paths:
