@@ -17,7 +17,7 @@ node --experimental-strip-types Testbench/testbench.ts
 deno run Testbench/testbench.ts
 ```
 
-Le banc exécute les 9 scénarios, affiche pour chaque tâche le début calculé, la fin calculée et le retard, les compare aux **résultats attendus** intégrés dans le fichier (vérifiés à la main), puis valide la couche charge (S8) et les types d'absence (S9).
+Le banc exécute les 10 scénarios, affiche pour chaque tâche le début calculé, la fin calculée et le retard, les compare aux **résultats attendus** intégrés dans le fichier (vérifiés à la main), puis valide la couche charge (S8), les types d'absence (S9) et le diagnostic des prénoms inconnus (S10).
 
 - code de sortie **0** : tous les scénarios sont conformes ;
 - code de sortie **1** : au moins un écart (`EN ECART`), pratique pour une intégration continue.
@@ -44,6 +44,7 @@ Le banc exécute les 9 scénarios, affiche pour chaque tâche le début calculé
 | S7 | Deux tâches terminées, la seconde sans début : chaînage sur la fin théorique de la première |
 | S8 | **Résumé PAR PERSONNE** sur les données d'exemple de `ConstruireClasseur` : charges non nulles et exactes (28 / 15 / 10 / 2 j), taux entre 0 et 100 %, charge jamais supérieure à la disponibilité (100 % max par personne) |
 | S9 | **Types d'absence tolérants** : "Congés", "congé payé" et "Formation" reconnus quelle que soit la casse ou les accents ; `EstAbsent` ignore le type (tout type d'absence rend le jour indisponible) |
+| S10 | **Prénoms inconnus de l'équipe** : des tâches planifiées dans l'horizon pour des prénoms absents de la feuille Équipe donnent des charges PAR PERSONNE nulles ; le diagnostic du Résumé doit nommer ces prénoms (cause la plus fréquente de « charges à 0 ») |
 
 `aujourdhui` est figé au jeudi 3 décembre 2026 dans tous les scénarios : les résultats attendus sont reproductibles quel que soit le jour de lancement.
 
@@ -68,6 +69,7 @@ Le banc exécute les 9 scénarios, affiche pour chaque tâche le début calculé
 | `joursAbsence` | `JoursAbsence` (jours du type demandé, hors week-ends et fériés) |
 | `normaliserType` / `estTypeAbsence` | `NormaliserType` / `EstTypeAbsence` (type reconnu sans casse ni accents) |
 | `resumerEquipe` | bloc PAR PERSONNE de `MajResume` + `Horizon` / `AutoDebutGrille` (M2 vide) |
+| `diagnostiquer` | scan de diagnostic de `MajResume` (charges nulles : dates, horizon, prénoms inconnus, disponibilité) |
 | `EPS_TRAVAIL` | `EPS_TRAVAIL` |
 
 ## Différences assumées avec Excel
