@@ -386,6 +386,44 @@ Private Function Capacite(prenom As String) As Double
     Capacite = cap
 End Function
 
+Private Function MembreExclu(prenom As String) As Boolean
+    ' Vrai si la colonne C (Rôle / Notes) de la ligne du membre dans la
+    ' feuille Équipe contient le mot-clé « exclu » (casse et accents
+    ' ignorés, comme pour les types d'absence). La personne continue
+    ' d'être planifiée dans Saisie, mais n'entre dans AUCUNE statistique
+    ' de charge : pas de ligne dans la grille Charge, pas de ligne dans
+    ' le Résumé PAR PERSONNE, pas de contribution aux totaux PAR
+    ' SEMAINE ni aux charges PAR PROJET.
+    Dim s As Worksheet, last As Long, i As Long
+    Set s = Feuille(SH_EQ)
+    If s Is Nothing Then Exit Function
+    last = s.Cells(s.Rows.Count, 1).End(xlUp).Row
+    For i = 3 To last
+        If StrComp(Trim$(CStr(s.Cells(i, 1).Value)), prenom, vbTextCompare) = 0 Then
+            If InStr(1, NormaliserType(CStr(s.Cells(i, 3).Value)), "exclu") > 0 Then
+                MembreExclu = True
+            End If
+            Exit Function
+        End If
+    Next i
+End Function
+
+Private Function MoisTaux() As Long
+    ' Fenêtre du tableau PAR PERSONNE du Résumé : nombre de PROCHAINS
+    ' MOIS pris en compte pour la charge, la disponibilité et le taux
+    ' (paramètre M7 de la feuille Équipe, 3 mois par défaut). La
+    ' fenêtre part du lundi de début de la grille.
+    Dim s As Worksheet
+    Set s = Feuille(SH_EQ)
+    If s Is Nothing Then
+        MoisTaux = 3
+        Exit Function
+    End If
+    MoisTaux = CLng(NumOr(s.Range("M7"), 3))
+    If MoisTaux < 1 Then MoisTaux = 1
+    If MoisTaux > 24 Then MoisTaux = 24
+End Function
+
 Private Function NormaliserType(txt As String) As String
     ' Texte en minuscules, sans accents : "Congés" et "congé" donnent
     ' tous deux "conge". La saisie du type d'absence dans la feuille
@@ -572,12 +610,41 @@ Private Sub ChargesParSemaine(prenom As String, debLundi As Date, nbSem As Long,
     Next d
 End Sub
 
+Private Function TrigrammeProjet(nom As String) As String
+    ' Abréviation d'un nom de projet pour la grille de charge : les 3
+    ' premiers caractères du 1er mot, un espace, puis les 3 premiers
+    ' caractères du 2e mot (« Projet Alpha » -> « Pro Alp », « Refonte
+    ' Site-Web » -> « Ref Sit »). Les mots sont séparés par des espaces
+    ' ou des tirets (les deux mélangés sont tolérés : « Projet - Bêta »
+    ' donne aussi « Pro Bêt »). Un nom d'un seul mot garde ses 3
+    ' premiers caractères, un 3e mot ou plus est ignoré.
+    Dim t As String, mots() As String, res As String
+    Dim i As Long, n As Long
+    t = Replace(Trim$(nom), "-", " ")
+    mots = Split(t, " ")
+    n = 0
+    res = ""
+    For i = LBound(mots) To UBound(mots)
+        If Len(mots(i)) > 0 Then
+            n = n + 1
+            If n = 1 Then
+                res = Left$(mots(i), 3)
+            ElseIf n = 2 Then
+                res = res & " " & Left$(mots(i), 3)
+                Exit For
+            End If
+        End If
+    Next i
+    TrigrammeProjet = res
+End Function
+
 Private Function TrigrammesSemaine(prenom As String, d1 As Date, d2 As Date) As String
-    ' Trigrammes des projets traités par la personne entre d1 et d2 :
-    ' les 3 premières lettres du nom de chaque projet ayant au moins une
-    ' tâche sur la période, triés par ordre alphabétique, assemblés avec
-    ' un retour à la ligne entre chaque trigramme (une ligne par projet
-    ' dans la case de la grille de charge)
+    ' Abréviations des projets traités par la personne entre d1 et d2 :
+    ' TrigrammeProjet de chaque projet ayant au moins une tâche sur la
+    ' période (3 premiers caractères des deux premiers mots du nom),
+    ' triées par ordre alphabétique, assemblées avec un retour à la
+    ' ligne entre chaque abréviation (une ligne par projet dans la case
+    ' de la grille de charge)
     Dim lo As ListObject, r As Long
     Dim prj As String, temp As String
     Dim deb As Date, fin As Date
@@ -625,7 +692,7 @@ Private Function TrigrammesSemaine(prenom As String, d1 As Date, d2 As Date) As 
     Next i
     ' Assemblage : vbLf est le retour à la ligne dans une cellule
     For i = 1 To nb
-        TrigrammesSemaine = TrigrammesSemaine & Left$(t(i), 3)
+        TrigrammesSemaine = TrigrammesSemaine & TrigrammeProjet(t(i))
         If i < nb Then TrigrammesSemaine = TrigrammesSemaine & vbLf
     Next i
 End Function
@@ -1199,10 +1266,13 @@ Public Sub MajCharge()
     Next w
     StyleEntete s.Range(s.Cells(2, 1), s.Cells(3, 1 + nbSem))
 
-    ' Une ligne par personne
+    ' Une ligne par personne (les membres marqués « exclu » en colonne C
+    ' de la feuille Équipe n'entrent pas dans les statistiques de
+    ' charge : leur ligne est simplement absente de la grille)
     r = 4
     For i = 1 To nM
         p = CStr(membres(i))
+        If MembreExclu(p) Then GoTo MembreSuivantCharge
         s.Cells(r, 1).Value = p
         s.Cells(r, 1).Font.Bold = True
         cap = Capacite(p)
@@ -1221,10 +1291,11 @@ Public Sub MajCharge()
             charge = chargesSem(w)
             totCharge(w) = totCharge(w) + charge
             totDispo(w) = totDispo(w) + dispo
-            ' Affichage : trigrammes des projets traités cette semaine
-            ' (3 premières lettres du nom du projet, un trigramme par
-            ' ligne si plusieurs projets se partagent la semaine). La
-            ' couleur reste le code de charge, calculée comme avant.
+            ' Affichage : abréviations des projets traités cette semaine
+            ' (TrigrammeProjet : 3 premiers caractères des deux premiers
+            ' mots du nom, une abréviation par ligne si plusieurs projets
+            ' se partagent la semaine). La couleur reste le code de
+            ' charge, calculée comme avant.
             If dispo > 0 Then
                 txt = TrigrammesSemaine(p, lundi, vendredi)
                 If Len(txt) > 0 Then
@@ -1238,9 +1309,10 @@ Public Sub MajCharge()
             s.Cells(r, 2 + w).VerticalAlignment = xlCenter
             s.Cells(r, 2 + w).Interior.Color = CoulCharge(charge, dispo, seuilBas, seuilHaut)
         Next w
-        ' Hauteur de ligne ajustée aux cases à plusieurs trigrammes
+        ' Hauteur de ligne ajustée aux cases à plusieurs abréviations
         s.Rows(r).AutoFit
         r = r + 1
+MembreSuivantCharge:
     Next i
 
     ' Lignes Dispo équipe et TOTAL charge
@@ -1330,7 +1402,7 @@ Public Sub MajCharge()
     AjouterLegende s, rLeg + 2, coulFormation, "Formation (grille des absences)"
     AjouterLegende s, rLeg + 3, RGB(255, 255, 255), "Blanc : aucune tâche planifiée"
     AjouterLegende s, rLeg + 4, coulIndispo, "Gris : aucun jour disponible (férié, absence)"
-    AjouterLegende s, rLeg + 5, RGB(255, 255, 255), "Cases des semaines : trigrammes des projets traités (3 premières lettres, un par ligne)"
+    AjouterLegende s, rLeg + 5, RGB(255, 255, 255), "Cases des semaines : abréviations des projets traités (3 premiers caractères des 2 premiers mots, une par ligne)"
 
     ' Largeurs de colonnes
     s.Columns(1).ColumnWidth = 22
@@ -1352,6 +1424,7 @@ Public Sub MajResume()
     Dim s As Worksheet
     Dim membres As Variant, nM As Long, i As Long, w As Long, r As Long
     Dim debLundi As Date, nbSem As Long, finGrille As Date
+    Dim moisT As Long, finTaux As Date
     Dim seuilBas As Double, seuilHaut As Double
     Dim lo As ListObject
     Dim lundi As Date, p As String, prj As Variant
@@ -1377,14 +1450,20 @@ Public Sub MajResume()
     InitCouleurs
     Call Horizon(debLundi, nbSem, seuilBas, seuilHaut)
     finGrille = debLundi + 7 * nbSem - 1
+    ' Fenêtre du tableau PAR PERSONNE : les X prochains mois (M7 de la
+    ' feuille Équipe, 3 par défaut), à partir du lundi de la grille.
+    ' DateAdd("m", n, d) avance la date de n mois calendaires.
+    moisT = MoisTaux()
+    finTaux = DateAdd("m", moisT, debLundi) - 1
     membres = ListeMembres()
     If IsArray(membres) Then nM = UBound(membres) Else nM = 0
     Set lo = TableSaisie()
 
     ' Scan préalable des tâches pour le diagnostic « charges nulles » :
     ' combien de tâches sont saisies, combien ont des dates calculées,
-    ' combien chevauchent l'horizon, et les tâches de l'horizon
-    ' appartiennent-elles toutes à des membres de l'équipe ?
+    ' combien chevauchent la fenêtre du taux (X prochains mois), et les
+    ' tâches de cette fenêtre appartiennent-elles toutes à des membres
+    ' de l'équipe ?
     nTachesSaisie = 0
     nAvecDates = 0
     nTachesHorizon = 0
@@ -1406,9 +1485,9 @@ Public Sub MajResume()
                         ' Fin antérieure au début : dates incohérentes,
                         ' la tâche ne peut couvrir aucune journée
                         If deb > fin Then nIncoherents = nIncoherents + 1
-                        ' La tâche chevauche-t-elle l'horizon ? (même test
-                        ' que l'affichage des trigrammes de la grille)
-                        If deb <= finGrille And fin >= debLundi Then
+                        ' La tâche chevauche-t-elle la fenêtre du taux
+                        ' (les X prochains mois du PAR PERSONNE) ?
+                        If deb <= finTaux And fin >= debLundi Then
                             nTachesHorizon = nTachesHorizon + 1
                             ' Prénom inconnu de l'équipe : la tâche ne peut
                             ' compter dans la charge d'aucune personne
@@ -1432,7 +1511,8 @@ Public Sub MajResume()
 
     ' ------------------------------------------------ PAR PERSONNE
     r = 3
-    s.Cells(r, 1).Value = "PAR PERSONNE (sur l'horizon de la grille de charge)"
+    s.Cells(r, 1).Value = "PAR PERSONNE (charge, disponibilité et taux sur les " _
+                          & moisT & " prochains mois)"
     FormatTitre s.Cells(r, 1)
     s.Cells(r, 1).Font.Size = 11
     r = r + 1
@@ -1443,22 +1523,25 @@ Public Sub MajResume()
     rD = r
     For i = 1 To nM
         p = CStr(membres(i))
+        ' Membre exclu (« exclu » en colonne C de la feuille Équipe) :
+        ' pas de ligne dans les statistiques de charge
+        If MembreExclu(p) Then GoTo MembreSuivantResume
         ch = 0
         dp = 0
-        ' Charge sur la PLAGE COMPLÈTE de l'horizon : les fenêtres
-        ' hebdomadaires couvrent tous les jours disponibles de
-        ' l'horizon, le résultat est donc identique à la somme des
-        ' appels par semaine. C'est aussi exactement l'appel qui
+        ' Charge sur la FENÊTRE des X prochains mois (de debLundi à
+        ' finTaux) : même principe que l'appel pleine plage qui
         ' alimente le tableau PAR PROJET (filtre projet en moins).
-        ch = ChargeSemaine(p, debLundi, finGrille)
+        ch = ChargeSemaine(p, debLundi, finTaux)
         For w = 0 To nbSem - 1
             ' + 7 * w : avance de semaines entières (+ 7 sur une Date
             ' = + 7 jours, la Date étant un Double, voir "ASTUCE VBA")
             lundi = debLundi + 7 * w
+            If lundi > finTaux Then Exit For
             ' MinD sur des nombres cette fois (et non des dates) : la
             ' disponibilité de la semaine est plafonnée à la capacité,
-            ' d'où le type Double des paramètres de MinD/MaxD.
-            dp = dp + MinD(JoursDispoEntre(p, lundi, lundi + 4), Capacite(p))
+            ' d'où le type Double des paramètres de MinD/MaxD. La
+            ' dernière semaine est tronquée à finTaux.
+            dp = dp + MinD(JoursDispoEntre(p, lundi, MinD(lundi + 4, finTaux)), Capacite(p))
         Next w
         sommeCh = sommeCh + ch
         sommeDp = sommeDp + dp
@@ -1477,6 +1560,7 @@ Public Sub MajResume()
         s.Cells(r, 7).Value = nT
         s.Cells(r, 8).Value = ret
         r = r + 1
+MembreSuivantResume:
     Next i
     rF = r - 1
     If rF >= rD Then
@@ -1497,7 +1581,7 @@ Public Sub MajResume()
         ElseIf nIncoherents > 0 Then
             txtDiag = "Charge nulle : " & nIncoherents & " tâche(s) ont une « Fin calculée » antérieure à leur « Début effectif » (dates incohérentes). Vérifiez les durées, avancements et états dans Saisie, puis relancez MajTout."
         ElseIf nTachesHorizon = 0 Then
-            txtDiag = "Charge nulle : aucune tâche ne chevauche l'horizon d'affichage (du " & Format$(debLundi, "dd/mm/yyyy") & " au " & Format$(finGrille, "dd/mm/yyyy") & "), les tâches vont du " & Format$(minDebT, "dd/mm/yyyy") & " au " & Format$(maxFinT, "dd/mm/yyyy") & ". Videz la cellule M2 de la feuille Équipe (Début de la grille) ou augmentez le nombre de semaines (M3)."
+            txtDiag = "Charge nulle : aucune tâche ne chevauche la fenêtre des " & moisT & " prochains mois (du " & Format$(debLundi, "dd/mm/yyyy") & " au " & Format$(finTaux, "dd/mm/yyyy") & "), les tâches vont du " & Format$(minDebT, "dd/mm/yyyy") & " au " & Format$(maxFinT, "dd/mm/yyyy") & ". Augmentez le paramètre « Mois du taux PAR PERSONNE » (cellule M7 de la feuille Équipe) ou avancez les dates des tâches (Saisie)."
         ElseIf inconnus.Count > 0 Then
             txtDiag = "Charge nulle : les tâches planifiées dans l'horizon appartiennent à des prénoms absents de la feuille Équipe :"
             For w = 1 To inconnus.Count
@@ -1509,7 +1593,7 @@ Public Sub MajResume()
         ElseIf sommeDp <= 0 Then
             txtDiag = "Charge nulle : aucun membre n'a de jour disponible sur l'horizon. Vérifiez les absences de la feuille Équipe (des dates de congé trop larges rendent une personne indisponible)."
         Else
-            txtDiag = "Charge nulle : aucune journée disponible n'est couverte par une tâche. Horizon du " & Format$(debLundi, "dd/mm/yyyy") & " au " & Format$(finGrille, "dd/mm/yyyy") & " (" & nbSem & " semaines), tâches du " & Format$(minDebT, "dd/mm/yyyy") & " au " & Format$(maxFinT, "dd/mm/yyyy") & ", jours disponibles comptés : " & sommeDp & ". Vérifiez les dates des tâches (Saisie) et les absences (feuille Équipe)."
+            txtDiag = "Charge nulle : aucune journée disponible n'est couverte par une tâche. Fenêtre des " & moisT & " prochains mois : du " & Format$(debLundi, "dd/mm/yyyy") & " au " & Format$(finTaux, "dd/mm/yyyy") & ", tâches du " & Format$(minDebT, "dd/mm/yyyy") & " au " & Format$(maxFinT, "dd/mm/yyyy") & ", jours disponibles comptés : " & sommeDp & ". Vérifiez les dates des tâches (Saisie) et les absences (feuille Équipe)."
         End If
         s.Cells(r, 1).Value = txtDiag
         s.Cells(r, 1).Font.Color = RGB(192, 0, 0)
@@ -1549,7 +1633,12 @@ Public Sub MajResume()
                         dejaP.Add p, p
                         If Err.Number = 0 Then
                             On Error GoTo 0
-                            chP = chP + ChargeSemaine(p, debLundi, finGrille, prj)
+                            ' Un membre exclu (« exclu » en colonne C de la
+                            ' feuille Équipe) n'entre pas dans la charge
+                            ' du projet, ses tâches restent planifiées
+                            If Not MembreExclu(p) Then
+                                chP = chP + ChargeSemaine(p, debLundi, finGrille, prj)
+                            End If
                         Else
                             On Error GoTo 0
                         End If
@@ -1606,6 +1695,9 @@ Public Sub MajResume()
     ReDim tdpSem(0 To nbSem - 1)
     For i = 1 To nM
         p = CStr(membres(i))
+        ' Membre exclu : ses charges et disponibilités n'entrent pas
+        ' dans les totaux de l'équipe
+        If MembreExclu(p) Then GoTo MembreSuivantSemaine
         Call ChargesParSemaine(p, debLundi, nbSem, chargesSem)
         For w = 0 To nbSem - 1
             lundi = debLundi + 7 * w
@@ -1614,6 +1706,7 @@ Public Sub MajResume()
             ' astuce que dans la feuille Charge.
             tdpSem(w) = tdpSem(w) + MinD(JoursDispoEntre(p, lundi, lundi + 4), Capacite(p))
         Next w
+MembreSuivantSemaine:
     Next i
     For w = 0 To nbSem - 1
         ' + 7 * w : avance de semaines entières (une Date est un Double,
@@ -1838,7 +1931,7 @@ Public Sub ConstruireClasseur()
     Set s = FeuilleNeuve(SH_EQ, RGB(128, 128, 128))
     s.Range("A1").Value = "MEMBRES DE L'ÉQUIPE"
     FormatTitre s.Range("A1")
-    EcrireLigne s, 2, Array("Prénom", "Capacité (j/sem)", "Rôle / Notes")
+    EcrireLigne s, 2, Array("Prénom", "Capacité (j/sem)", "Rôle / Notes (« exclu » = hors stats)")
     StyleEntete s.Range("A2:C2")
     s.Range("A3").Value = "Alice": s.Range("B3").Value = 5
     s.Range("A4").Value = "Bruno": s.Range("B4").Value = 5
@@ -1866,12 +1959,14 @@ Public Sub ConstruireClasseur()
     s.Range("L4").Value = "Seuil sous-charge (%)"
     s.Range("L5").Value = "Seuil surcharge (%)"
     s.Range("L6").Value = "Capacité par défaut (j/sem)"
+    s.Range("L7").Value = "Mois du taux PAR PERSONNE"
     s.Range("M3").Value = 26
     s.Range("M4").Value = 80
     s.Range("M5").Value = 120
     s.Range("M6").Value = 5
-    s.Range("L2:L6").Font.Bold = True
-    Bordures s.Range("L1:M6")
+    s.Range("M7").Value = 3
+    s.Range("L2:L7").Font.Bold = True
+    Bordures s.Range("L1:M7")
 
     s.Columns(1).ColumnWidth = 14
     s.Columns(2).ColumnWidth = 15
