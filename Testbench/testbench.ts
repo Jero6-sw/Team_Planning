@@ -26,11 +26,16 @@
 //    - DIAGNOSTIC (S10) : des tâches planifiées dans l'horizon pour des
 //      prénoms absents de la feuille Équipe donnent des charges PAR
 //      PERSONNE nulles ; le diagnostic du Résumé doit les nommer.
-//    - ÉQUIVALENCE (S11) : la charge pleine plage de l'horizon est
-//      égale à la somme des charges par semaine (propriété utilisée
-//      par PAR PERSONNE, PAR SEMAINE et la grille Charge depuis le
-//      correctif « charges nulles »), et aucune tâche n'a une fin
-//      calculée antérieure à son début effectif.
+//    - ÉQUIVALENCE (S11) : la charge d'une plage est égale à la somme
+//      des charges des semaines qui la couvrent (pleine plage de la
+//      grille Charge et PAR SEMAINE, fenêtre des X prochains mois du
+//      PAR PERSONNE) ; aucune tâche n'a une fin calculée antérieure
+//      à son début effectif.
+//    - FENÊTRE & EXCLUSION (S12) : le taux PAR PERSONNE porte sur les
+//      X prochains mois (M7 de la feuille Équipe) ; un membre marqué
+//      « exclu » (colonne C) disparaît des statistiques de charge ;
+//      l'abréviation d'un projet = 3 premiers caractères de chacun
+//      de ses deux premiers mots (miroir de TrigrammeProjet).
 //  Code de sortie : 0 = tous les scénarios passent, 1 = au moins un écart.
 // ============================================================================
 
@@ -44,8 +49,9 @@
 //                    chaînage automatique), projet (nom, optionnel) }
 //      Scenario   : { nom, description, aujourdhui (ISO), feries (ISO[]),
 //                    absences ({prenom, de, a, type}[]), taches (TacheStim[]),
-//                    membres ({prenom, capacite}[], optionnel : S8),
-//                    nbSemaines (optionnel, défaut 26 : M3) }
+//                    membres ({prenom, capacite, exclu ?}[], optionnel),
+//                    nbSemaines (optionnel, défaut 26 : M3),
+//                    moisTaux (optionnel, défaut 3 : M7 de Équipe) }
 //      Resultat   : { prenom, projet, debut, fin, finTh, retard }
 // ---------------------------------------------------------------------------
 var EPS_TRAVAIL = 0.000001;   // miroir de la constante VBA
@@ -64,6 +70,16 @@ function isoJour(n) {
 // 0 = dimanche ... 6 = samedi (comme Weekday(d, vbSunday) en VBA).
 function jourSemaine(n) {
   return new Date(n * MS_JOUR).getUTCDay();
+}
+
+// Ajoute des mois calendaires à un numéro de jour (miroir de
+// DateAdd("m", ...) : le 31 janvier + 1 mois donne le 28/29 février).
+function ajouterMois(n, mois) {
+  var d = new Date(n * MS_JOUR);
+  var cible = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + mois, 1));
+  var dernier = new Date(Date.UTC(cible.getUTCFullYear(), cible.getUTCMonth() + 1, 0)).getUTCDate();
+  var jour = Math.min(d.getUTCDate(), dernier);
+  return Math.round(Date.UTC(cible.getUTCFullYear(), cible.getUTCMonth(), jour) / MS_JOUR);
 }
 
 // ---------------------------------------------------------------------------
@@ -174,6 +190,24 @@ function joursAbsence(cal, prenom, d1, d2, typ) {
   return n;
 }
 
+function trigrammeProjet(nom) {
+  // Miroir de TrigrammeProjet : les 3 premiers caractères du 1er mot,
+  // un espace, puis les 3 premiers caractères du 2e mot du nom du
+  // projet (« Projet Alpha » -> « Pro Alp »). Espaces et tirets sont
+  // des séparateurs ; un 3e mot ou plus est ignoré.
+  var brut = String(nom === null || nom === undefined ? "" : nom).trim().split("-").join(" ").split(" ");
+  var res = "";
+  var n = 0;
+  for (var i = 0; i < brut.length; i = i + 1) {
+    if (brut[i].length > 0) {
+      n = n + 1;
+      if (n === 1) { res = brut[i].slice(0, 3); }
+      else if (n === 2) { res = res + " " + brut[i].slice(0, 3); break; }
+    }
+  }
+  return res;
+}
+
 function chargeSemaine(cal, res, prenom, d1, d2, projetFiltre) {
   // Miroir de ChargeSemaine : chaque jour disponible de [d1;d2] couvert
   // par AU MOINS une tâche de la personne compte une seule fois (le
@@ -233,29 +267,34 @@ function resumerEquipe(sc) {
   // AutoDebutGrille) ; les tâches antérieures ne comptent plus.
   var debLundi = auj - ((jourSemaine(auj) + 6) % 7);   // retour au lundi
   var nbSem = sc.nbSemaines || 26;                   // M3 par défaut
+  var moisTaux = sc.moisTaux || 3;
+  var finTaux = ajouterMois(debLundi, moisTaux) - 1;
   var membres = sc.membres || [];
   var personnes = [];
   for (var m = 0; m < membres.length; m = m + 1) {
+    // Membre exclu (miroir de MembreExclu : mot-clé « exclu » en
+    // colonne C de la feuille Équipe) : aucune statistique de charge
+    if (membres[m].exclu) { continue; }
     var p = membres[m].prenom;
     var cap = membres[m].capacite || 5;
     var ch = 0;
     var dp = 0;
-    // Charge sur la pleine plage de l'horizon : les fenetres
-    // hebdomadaires couvrent tous les jours disponibles, le resultat
-    // est identique a la somme des appels par semaine (valide par
-    // S11). C'est aussi l'appel qui alimente PAR PROJET.
-    ch = chargeSemaine(cal, res, p, debLundi, debLundi + 7 * nbSem - 1);
+    // Charge sur la FENÊTRE des X prochains mois (miroir du PAR
+    // PERSONNE du Résumé : de debLundi à finTaux)
+    ch = chargeSemaine(cal, res, p, debLundi, finTaux);
     for (var w = 0; w < nbSem; w = w + 1) {
       var lundi = debLundi + 7 * w;
+      if (lundi > finTaux) { break; }
       var dj = 0;
-      for (var d = lundi; d <= lundi + 4; d = d + 1) {
+      var dernierJ = Math.min(lundi + 4, finTaux);
+      for (var d = lundi; d <= dernierJ; d = d + 1) {
         if (cal.jourDispo(p, d)) { dj = dj + 1; }
       }
       dp = dp + Math.min(dj, cap);
     }
     personnes.push({ prenom: p, charge: ch, dispo: dp, taux: dp > 0 ? ch / dp : 0 });
   }
-  return { debLundi: debLundi, nbSem: nbSem, personnes: personnes };
+  return { debLundi: debLundi, nbSem: nbSem, finTaux: finTaux, personnes: personnes };
 }
 
 function diagnostiquer(sc) {
@@ -265,7 +304,7 @@ function diagnostiquer(sc) {
   var som = resumerEquipe(sc);
   var membres = sc.membres || [];
   var nbSem = sc.nbSemaines || 26;
-  var finGrille = som.debLundi + 7 * nbSem - 1;
+  var finTaux = som.finTaux;   // fenêtre des X prochains mois du PAR PERSONNE
   var nAvecDates = 0;
   var nTachesHorizon = 0;
   var inconnus = [];
@@ -273,7 +312,7 @@ function diagnostiquer(sc) {
     nAvecDates = nAvecDates + 1;   // toutes les tâches du stimulus ont des dates
     var deb = numeroJour(res[i].debut);
     var fin = numeroJour(res[i].fin);
-    if (deb <= finGrille && fin >= som.debLundi) {
+    if (deb <= finTaux && fin >= som.debLundi) {
       nTachesHorizon = nTachesHorizon + 1;
       var connu = false;
       for (var m = 0; m < membres.length; m = m + 1) {
@@ -582,6 +621,7 @@ var SCENARIO_RESUME = {
     { prenom: "David", capacite: 5 }
   ],
   nbSemaines: 26,
+  moisTaux: 3,
   taches: [
     { prenom: "Alice", projet: "Projet Alpha", etat: "EC", avancement: 40, duree: 5, debut: "2026-11-09" },
     { prenom: "Alice", projet: "Projet Alpha", etat: "NC", avancement: 0, duree: 8, debut: null },
@@ -593,7 +633,8 @@ var SCENARIO_RESUME = {
 };
 
 // Charges attendues, vérifiées à la main (aujourd'hui = jeudi 3 déc 2026,
-// horizon auto = lundi 30 novembre 2026 = semaine EN COURS, 26 semaines ;
+// horizon auto = lundi 30 novembre 2026 = semaine EN COURS, 26 semaines,
+// fenêtre du taux = 3 prochains mois : du 30 nov 2026 au 27 fév 2027 ;
 // les tâches antérieures à la semaine en cours ne comptent plus) :
 //   Alice : T1 = 9 nov -> 7 déc, T2 = 8 -> 17 déc. Couverture du 30 nov
 //           au 17 déc : nov 30 + déc 1-4 (5 j) + déc 7-11 (5 j)
@@ -652,6 +693,29 @@ var SCENARIO_INCONNUS = {
     { prenom: "Jean", projet: "Projet Delta", etat: "NC", avancement: 0, duree: 3, debut: "2026-12-03" },
     { prenom: "Marie", projet: "Projet Delta", etat: "NC", avancement: 0, duree: 4, debut: "2026-12-04" },
     { prenom: "Alice", projet: "Projet Alpha", etat: "NC", avancement: 0, duree: 2, debut: "2028-06-01" }
+  ]
+};
+
+// S12 : un membre peut être sorti des statistiques de charge (mot-clé
+// « exclu » en colonne C de la feuille Équipe, miroir : champ exclu).
+// Éric a une tâche dans la fenêtre mais n'apparaît pas dans PAR
+// PERSONNE ; Alice, non exclue, reste comptée (2 j). Valide aussi
+// l'abréviation des projets (miroir de TrigrammeProjet).
+var SCENARIO_EXCLU = {
+  nom: "S12",
+  description: "Membre exclu hors statistiques de charge ; abreviation des projets = 3 premiers caracteres des deux premiers mots",
+  aujourdhui: "2026-12-03",
+  feries: [],
+  absences: [],
+  membres: [
+    { prenom: "Alice", capacite: 5 },
+    { prenom: "Éric", capacite: 5, exclu: true }
+  ],
+  nbSemaines: 26,
+  moisTaux: 3,
+  taches: [
+    { prenom: "Alice", projet: "Projet Alpha", etat: "NC", avancement: 0, duree: 2, debut: "2026-12-03" },
+    { prenom: "Éric", projet: "Projet Gamma", etat: "NC", avancement: 0, duree: 3, debut: "2026-12-04" }
   ]
 };
 
@@ -824,12 +888,22 @@ function principal() {
     for (var w11b = 0; w11b < som11.nbSem; w11b = w11b + 1) {
       sommeTab11 = sommeTab11 + tabSem11[w11b];
     }
+    // Fenêtre des X prochains mois (miroir du PAR PERSONNE) : la
+    // charge fenêtrée est égale à la somme des semaines tronquées
+    // et à la ligne du Résumé
+    var fen11 = chargeSemaine(cal11, res11, p11, som11.debLundi, som11.finTaux);
+    var sommeFen11 = 0;
+    for (var w11c = 0; w11c < som11.nbSem; w11c = w11c + 1) {
+      var lu11 = som11.debLundi + 7 * w11c;
+      if (lu11 > som11.finTaux) { break; }
+      sommeFen11 = sommeFen11 + chargeSemaine(cal11, res11, p11, lu11, Math.min(lu11 + 4, som11.finTaux));
+    }
     var okP11 = pleine11 === sommeSem11 && pleine11 === sommeTab11
-      && pleine11 === som11.personnes[m11].charge;
+      && fen11 === sommeFen11 && fen11 === som11.personnes[m11].charge;
     if (!okP11) { s11ok = false; echecs = echecs + 1; }
     console.log("  " + (okP11 ? "OK   " : "ECHEC") + " " + p11
       + " : pleine plage " + pleine11 + " j = somme par semaines " + sommeSem11
-      + " j = passe unique " + sommeTab11 + " j");
+      + " j = passe unique " + sommeTab11 + " j ; fenetre " + fen11 + " j = " + sommeFen11 + " j");
   }
   var incoherents11 = 0;
   for (var i11 = 0; i11 < res11.length; i11 = i11 + 1) {
@@ -845,7 +919,42 @@ function principal() {
   console.log("  => " + (s11ok ? "conforme" : "EN ECART"));
   console.log("");
 
-  var total = SCENARIOS.length + 4;
+  // ---- S12 : membre exclu + abréviation des projets ----
+  console.log(SCENARIO_EXCLU.nom + " : " + SCENARIO_EXCLU.description);
+  var som12 = resumerEquipe(SCENARIO_EXCLU);
+  var s12ok = true;
+  var nP12 = 0;
+  var eric12 = false;
+  var chargeAlice12 = -1;
+  for (var m12 = 0; m12 < som12.personnes.length; m12 = m12 + 1) {
+    nP12 = nP12 + 1;
+    if (som12.personnes[m12].prenom === "Éric") { eric12 = true; }
+    if (som12.personnes[m12].prenom === "Alice") { chargeAlice12 = som12.personnes[m12].charge; }
+  }
+  var okM12 = nP12 === 1 && !eric12 && chargeAlice12 === 2;
+  if (!okM12) { s12ok = false; echecs = echecs + 1; }
+  console.log("  " + (okM12 ? "OK   " : "ECHEC") + " membres statistiques : "
+    + nP12 + " ligne(s) (attendu 1 : Alice, Éric exclu), charge Alice "
+    + chargeAlice12 + " j (attendu 2)");
+  var attTr12 = [
+    ["Projet Alpha", "Pro Alp"],
+    ["Refonte Site-Web", "Ref Sit"],
+    ["Projet - Bêta", "Pro Bêt"],
+    ["Alpha", "Alp"],
+    ["A-B-C", "A B"]
+  ];
+  for (var tr12 = 0; tr12 < attTr12.length; tr12 = tr12 + 1) {
+    var obt12 = trigrammeProjet(attTr12[tr12][0]);
+    var okT12 = obt12 === attTr12[tr12][1];
+    if (!okT12) { s12ok = false; echecs = echecs + 1; }
+    console.log("  " + (okT12 ? "OK   " : "ECHEC") + " abréviation « "
+      + attTr12[tr12][0] + " » -> « " + obt12 + " » (attendu « "
+      + attTr12[tr12][1] + " »)");
+  }
+  console.log("  => " + (s12ok ? "conforme" : "EN ECART"));
+  console.log("");
+
+  var total = SCENARIOS.length + 5;
   if (echecs === 0) {
     console.log(total + "/" + total + " scenarios conformes : BANC DE TEST REUSSI");
   } else {

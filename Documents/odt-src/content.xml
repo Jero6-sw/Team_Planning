@@ -133,11 +133,11 @@
       <text:p text:style-name="LI">• Gris : semaine sans aucun jour disponible</text:p>
       <text:p text:style-name="P">En bas de la grille : ligne « Dispo équipe », ligne « TOTAL charge », grille des absences (C = jours de congé, F = jours de formation) et légende complète.</text:p>
       <text:h text:outline-level="2" text:style-name="H2">Résumé (vision numérique)</text:h>
-      <text:p text:style-name="P">Quatre blocs : charge par personne (taux de charge, nombre de tâches par état, retard cumulé), par projet (charge, avancement moyen pondéré, tâches en retard), par semaine (charge et capacité de l'équipe) et compteur global des tâches.</text:p>
+      <text:p text:style-name="P">Quatre blocs : charge par personne sur les X prochains mois (taux de charge, nombre de tâches par état, retard cumulé ; X paramétrable), par projet (charge, avancement moyen pondéré, tâches en retard), par semaine (charge et capacité de l'équipe) et compteur global des tâches.</text:p>
       <text:h text:outline-level="2" text:style-name="H2">Équipe (configuration)</text:h>
-      <text:p text:style-name="LI">• Membres : prénom + capacité en jours/semaine (laisser vide = capacité par défaut). Exemple : 4 pour un temps partiel.</text:p>
+      <text:p text:style-name="LI">• Membres : prénom + capacité en jours/semaine (laisser vide = capacité par défaut). Exemple : 4 pour un temps partiel. Le mot-clé « exclu » dans Rôle / Notes sort le membre des statistiques de charge (il reste planifié dans Saisie).</text:p>
       <text:p text:style-name="LI">• Absences : congés, formations ou autre absence, avec date de début et de fin. Un jour d'absence n'est ni travaillé ni compté dans la charge, et décale les tâches chaînées.</text:p>
-      <text:p text:style-name="LI">• Paramètres : début de la grille (vide = automatique, le plus ancien entre aujourd'hui et les débuts de tâches), nombre de semaines (26 par défaut, jusqu'à 104), seuils de sous-charge et de surcharge en %, capacité par défaut.</text:p>
+      <text:p text:style-name="LI">• Paramètres : début de la grille (vide = automatique = lundi de la semaine en cours), nombre de semaines (26 par défaut, jusqu'à 104), seuils de sous-charge et de surcharge en %, capacité par défaut, mois du taux PAR PERSONNE du Résumé (3 par défaut).</text:p>
       <text:h text:outline-level="2" text:style-name="H2">Jours Fériés</text:h>
       <text:p text:style-name="P">Jours fériés français de 2026 et 2027, calculés automatiquement (Pâques, Ascension, Pentecôte inclus). Ajoutez librement vos jours exceptionnels (ponts, fermeture d'entreprise) à la suite : ils sont pris en compte dès la prochaine mise à jour. Pour une nouvelle année, exécutez la macro « AjouterFeriesAnnee » (Alt + F8).</text:p>
       <text:h text:outline-level="1" text:style-name="H1">3. Règles de calcul appliquées</text:h>
